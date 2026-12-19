@@ -127,7 +127,7 @@ select,input[type=text],input[type=number]{min-height:44px;font-size:16px;border
 @media(max-width:859px){
 .acts{position:fixed;left:0;right:0;bottom:0;z-index:15;background:var(--bg);border-top:1px solid var(--line);padding:8px 12px calc(8px + env(safe-area-inset-bottom));grid-template-columns:minmax(0,1.7fr) repeat(3,minmax(0,1fr));gap:6px}
 .acts .pri{grid-column:auto;min-height:52px;font-size:16px}.acts .btn{padding:6px 4px;font-size:14px;min-height:52px}
-#bLive{display:none}.acts .lg{display:none}.acts .sm{display:inline}}
+.acts .lg{display:none}.acts .sm{display:inline}}
 </style>
   <div class="side">
     <div class="readout" aria-live="polite">
@@ -136,10 +136,10 @@ select,input[type=text],input[type=number]{min-height:44px;font-size:16px;border
     </div>
     <div class="acts" id="acts">
       <button class="btn pri" id="bShot">Foto nach Schuss</button>
+      <button class="btn pri" id="bLive" hidden>Live starten</button>
       <button class="btn" id="bPick"><span class="lg">Fotos wählen</span><span class="sm">Fotos</span></button>
       <button class="btn" id="bManual" aria-pressed="false"></button>
       <button class="btn" id="bUndo"><span class="lg">Rückgängig</span><span class="sm">Zurück</span></button>
-      <button class="btn" id="bLive" hidden>Live-Kamera</button>
     </div>
     <input type="file" accept="image/*" capture="environment" id="inShot" class="vh" tabindex="-1">
     <input type="file" accept="image/*" multiple id="inShots" class="vh" tabindex="-1">
@@ -284,7 +284,7 @@ th{color:var(--mute);font-weight:500}
     <div class="steps"><span id="sp1">1 Foto</span><span id="sp2">2 Ecken</span><span id="sp3">3 Ringe</span></div>
     <div id="su1" style="display:grid;gap:12px">
       <p style="margin:0" id="su1Txt">Fotografiere die Scheibe vom Stativ aus, bevor geschossen wird. Alle weiteren Fotos müssen aus derselben Position kommen.</p>
-      <div class="two"><button class="btn pri" id="suCam">Foto aufnehmen</button><button class="btn" id="suPick">Foto wählen</button><button class="btn" id="suLive" hidden>Live-Kamera</button></div>
+      <div class="two"><button class="btn pri" id="suLive" hidden>Live-Kamera starten</button><button class="btn pri" id="suCam">Foto aufnehmen</button><button class="btn" id="suPick">Foto wählen</button></div>
       <input type="file" accept="image/*" capture="environment" id="inRefCam" class="vh" tabindex="-1">
       <input type="file" accept="image/*" id="inRef" class="vh" tabindex="-1">
       <div id="suLiveBox" hidden style="display:grid;gap:10px">

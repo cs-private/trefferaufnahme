@@ -317,7 +317,11 @@ function render() {
   $('bManual').disabled = !S.calib;
   $('bManual').setAttribute('aria-pressed', String(manual));
   $('bManual').innerHTML = manual ? '<span class="lg">Fertig setzen</span><span class="sm">Fertig</span>' : '<span class="lg">Treffer setzen</span><span class="sm">Setzen</span>';
-  $('acts').hidden = !S.calib;
+  const live = !!L.timer;
+  $('acts').hidden = !S.calib && !canLive;
+  $('bShot').hidden = canLive || !S.calib; $('bPick').hidden = live || !S.calib; $('bLive').hidden = !canLive;
+  $('bLive').innerHTML = live ? 'Live stoppen' : S.calib?.live ? '<span class="lg">Live fortsetzen</span><span class="sm">Live weiter</span>' : 'Live starten';
+  $('bLive').classList.toggle('dark', live); $('bLive').classList.toggle('pri', !live);
   const sh = ss.shots.find(s => s.id === sel);
   $('selbar').hidden = !sh;
   if (sh) $('selTxt').textContent = `Schuss ${sh.n} · ${fmt(sh.dec)} (${sh.ring}er)`;
@@ -478,10 +482,12 @@ function openSetup(mode) {
   if (L.stream) liveStopLoop();
   SU = { mode, step: 1, liveWas: !!L.stream };
   $('suTitle').textContent = mode === 'realign' ? 'Neu ausrichten' : 'Scheibe einrichten';
-  $('su1Txt').textContent = mode === 'realign'
+  $('su1Txt').textContent = canLive
+    ? 'Handy aufs Stativ: Rückseite mit den Kameras zur Scheibe, Bildschirm zu dir. Dann Live-Kamera starten, zoomen, bis die Scheibe groß im Bild ist, und „Bild übernehmen“.'
+    : mode === 'realign'
     ? 'Fotografiere die Scheibe in ihrem jetzigen Zustand. Die bisherigen Treffer dieser Scheibe bleiben erhalten.'
     : 'Fotografiere die leere Scheibe vom Stativ aus. Alle weiteren Fotos müssen aus derselben Position kommen.';
-  $('suLive').hidden = !canLive;
+  $('suLive').hidden = !canLive; $('suCam').hidden = canLive;
   $('suLiveBox').hidden = true;
   $('setup').hidden = false; document.body.style.overflow = 'hidden';
   suStep(1);
@@ -562,7 +568,7 @@ function updateResNote() {
   const ppm = side / S.settings.card, hole = ppm * S.settings.cal;
   const n = $('resNote');
   n.className = 'note' + (ppm < 2 ? ' warn' : '');
-  n.textContent = `Auflösung ca. ${fmt(ppm)} Pixel pro mm, ein Loch hat etwa ${Math.round(hole)} Pixel Durchmesser. ` + (ppm < 2 ? 'Das ist zu wenig: Zoom erhöhen oder näher heran.' : ppm < 3.5 ? 'Reicht, mehr Zoom macht es genauer.' : 'Gut.');
+  n.textContent = `Auflösung ca. ${fmt(ppm)} Pixel pro mm, ein Loch hat etwa ${Math.round(hole)} Pixel Durchmesser. ` + (ppm < 2 ? 'Das ist zu wenig, Treffer werden so nicht erkannt: ' + (SU.live ? 'zurück, Telekamera wählen oder Zoom erhöhen.' : 'Zoom erhöhen oder näher heran.') : ppm < 3.5 ? 'Reicht, mehr Zoom macht es genauer.' : 'Gut.');
 }
 function cEv(e) { const r = $('cCv').getBoundingClientRect(); return [(e.clientX - r.left) / cv2.sc, (e.clientY - r.top) / cv2.sc]; }
 $('cCv').addEventListener('pointerdown', e => {
@@ -650,7 +656,7 @@ const rUp = () => { if (SU) SU.rdrag = null; };
 $('rCv').addEventListener('pointerup', rUp); $('rCv').addEventListener('pointercancel', rUp);
 $('suDone').onclick = () => {
   const keep = SU.mode === 'realign';
-  S.calib = { corners: SU.corners.map(p => p.map(r2)), iw: SU.iw, ih: SU.ih, center: SU.center.map(v => r2(v)) };
+  S.calib = { corners: SU.corners.map(p => p.map(r2)), iw: SU.iw, ih: SU.ih, center: SU.center.map(v => r2(v)), live: !!SU.live };
   if (Math.abs(SU.r10 - S.settings.r10) > 0.01 || Math.abs(SU.w - S.settings.w) > 0.01) { S.settings.r10 = r2(SU.r10); S.settings.w = r2(SU.w); S.settings.preset = 'custom'; }
   if (!keep) { S.card = { n: S.card.n + 1, holes: [] }; }
   rescore();
@@ -668,11 +674,20 @@ async function liveStart(deviceId) {
   if (L.stream) L.stream.getTracks().forEach(t => t.stop());
   const v = { width: { ideal: 3840 }, height: { ideal: 2160 } };
   if (deviceId) v.deviceId = { exact: deviceId }; else v.facingMode = { ideal: 'environment' };
-  L.stream = await navigator.mediaDevices.getUserMedia({ video: v, audio: false });
+  try { L.stream = await navigator.mediaDevices.getUserMedia({ video: v, audio: false }); }
+  catch (e) { if (!deviceId) throw e; return liveStart(); }
   L.track = L.stream.getVideoTracks()[0];
   for (const id of ['lvBig', 'lvMini']) { $(id).srcObject = L.stream; $(id).play().catch(() => {}); }
   const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
   const curId = L.track.getSettings?.().deviceId;
+  const isFront = d => /front|vorder|facetime|user/i.test(d.label);
+  if (!deviceId) {
+    const tele = devs.find(d => /tele/i.test(d.label) && !isFront(d));
+    if (tele && tele.deviceId && tele.deviceId !== curId) return liveStart(tele.deviceId);
+  }
+  const cur = devs.find(d => d.deviceId === curId);
+  if (cur && isFront(cur)) toast('Das ist die Frontkamera: zu wenig Auflösung für 4 m. Handy umdrehen und eine Rückkamera wählen.');
+  S.liveDev = curId || null; save();
   $('lvCam').innerHTML = devs.map((d, i) => `<option value="${esc(d.deviceId)}"${d.deviceId === curId ? ' selected' : ''}>${esc(d.label || 'Kamera ' + (i + 1))}</option>`).join('');
   const cap = L.track.getCapabilities?.() || {}, z = $('lvZoom');
   if (cap.zoom) { z.hidden = false; z.min = cap.zoom.min; z.max = cap.zoom.max; z.step = cap.zoom.step || 0.1; z.value = L.track.getSettings().zoom || cap.zoom.min; } else z.hidden = true;
@@ -713,7 +728,26 @@ $('suLive').onclick = async () => {
     if (S.settings.mic && !(await micStart())) toast('Mikrofon nicht verfügbar: Die App beobachtet die Scheibe ohne Schusserkennung.');
   } catch (e) { toast('Kamera nicht verfügbar: ' + e.message); }
 };
-$('bLive').onclick = () => openSetup('new');
+$('bLive').onclick = async () => {
+  if (L.timer) { liveStop(); render(); return; }
+  L.audio ||= new (window.AudioContext || window.webkitAudioContext)();
+  L.audio.resume?.();
+  if (S.calib?.live && ref) {
+    // gleiche Kamera wieder öffnen und mit der bestehenden Einrichtung weitermachen
+    try {
+      await liveStart(S.liveDev || undefined);
+      const vd = $('lvMini');
+      for (let i = 0; i < 40 && !vd.videoWidth; i++) await new Promise(r => setTimeout(r, 100));
+      if (vd.videoWidth === S.calib.iw && vd.videoHeight === S.calib.ih) {
+        if (S.settings.mic) await micStart();
+        liveRunLoop(); render(); toast('Live läuft weiter. Ist das Handy verrutscht: „Neu ausrichten“.');
+        return;
+      }
+    } catch (e) { toast('Kamera nicht verfügbar: ' + e.message); return; }
+  }
+  openSetup(S.calib ? 'realign' : 'new');
+  $('suLive').click();
+};
 $('lvCam').onchange = e => liveStart(e.target.value).catch(err => toast(err.message));
 $('lvZoom').oninput = e => L.track?.applyConstraints({ advanced: [{ zoom: +e.target.value }] }).catch(() => {});
 $('lvGrab').onclick = () => {
@@ -733,6 +767,7 @@ function beep() {
 }
 function liveRunLoop() {
   clearInterval(L.timer);
+  setTimeout(render, 0);
   L.audio?.resume?.();
   $('liveBar').hidden = false; $('micBox').hidden = !L.mic;
   $('liveState').textContent = L.mic ? 'Live · wartet auf Schuss' : 'Live · beobachtet';
@@ -746,6 +781,7 @@ function liveStop() {
   L.stream?.getTracks().forEach(t => t.stop()); L.stream = null; L.track = null;
   try { L.wake?.release(); } catch {} L.wake = null;
   $('liveBar').hidden = true;
+  setTimeout(render, 0);
 }
 $('bLiveStop').onclick = () => { liveStop(); render(); };
 function sameHits(a, b) { return a.length === b.length && a.every(p => b.some(q => Math.hypot(p.x - q.x, p.y - q.y) < 1.2)); }
@@ -939,7 +975,6 @@ function start(d) {
   if (!S.shooters.includes(S.shooter)) S.shooter = S.shooters[0];
   if (!S.card?.holes) S.card = { n: 1, holes: [] };
   if (!S.session) S.session = newSession();
-  $('bLive').hidden = !canLive;
   render(); restoreRef(); Store.init();
   window.claude?.hot?.snapshot?.(() => ({ S }));
   const ro = new ResizeObserver(() => { drawMain(); if (SU?.step === 2) drawCorners(); if (SU?.step === 3) drawRings(); if (!$('v-hist').hidden) renderHist(); });
