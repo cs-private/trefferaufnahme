@@ -143,11 +143,45 @@ select,input[type=text],input[type=number]{min-height:44px;font-size:16px;border
     </div>
     <input type="file" accept="image/*" capture="environment" id="inShot" class="vh" tabindex="-1">
     <input type="file" accept="image/*" multiple id="inShots" class="vh" tabindex="-1">
+<style>
+.drill{background:var(--card);border-radius:14px;padding:12px;display:grid;gap:10px}
+.drill h3{font-size:18px;display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+.dstate{font:700 26px/1.15 var(--head);padding:12px 14px;border-radius:10px;background:var(--panel)}
+.dstate.go{background:#e8251a;color:#fff}.dstate.wait{background:#0b0d0e;color:#f2f4f5}
+.drun{font-size:14px;display:grid;gap:6px}
+.drun div{display:flex;gap:4px 8px;flex-wrap:wrap;align-items:center;border-top:1px solid var(--line);padding-top:6px}
+.drun b{min-width:6.5em}
+.ok{color:light-dark(#137a40,#4cd38a);font-weight:600}.bad{color:var(--redink);font-weight:600}
+.dsum{font:600 18px/1.25 var(--head)}
+.drill details summary{cursor:pointer;font-weight:600;min-height:36px;display:flex;align-items:center}
+.drill .row{grid-template-columns:minmax(0,1fr) 7.5em}
+</style>
+    <div class="drill" id="drill" hidden>
+      <h3><span>Übung P8 · Personenscheibe</span><span class="mute" id="drillCnt" style="font:500 14px Inter,sans-serif"></span></h3>
+      <div class="dstate" id="drillState" aria-live="assertive">Bereit</div>
+      <div class="drun" id="drillRuns"></div>
+      <div class="dsum" id="drillSum"></div>
+      <div class="two"><button class="btn pri" id="bDrill">Durchgang starten</button><button class="btn" id="bDrillNew">Neue Prüfung</button></div>
+      <details><summary>Ablauf und Wertung</summary>
+        <div style="display:grid;gap:10px;margin-top:8px">
+          <div class="row"><label for="dT1">Zeit für 2 × Bravo (s)</label><input type="number" id="dT1" min="1" max="60" step="0.5"></div>
+          <div class="row"><label for="dT2">Zeit für Nachschuss Alpha (s)</label><input type="number" id="dT2" min="1" max="30" step="0.5"></div>
+          <div class="row"><label for="dP">„Schießt noch“ in % der Durchgänge</label><input type="number" id="dP" min="0" max="100" step="10"></div>
+          <div class="row"><label for="dRuns">Durchgänge je Prüfung</label><input type="number" id="dRuns" min="1" max="10" step="1"></div>
+          <div class="row"><label for="dPass">Treffer zum Bestehen</label><input type="number" id="dPass" min="1" max="30" step="1"></div>
+          <div class="row"><label for="dGrade">Wertung</label><select id="dGrade"><option value="strict">Streng</option><option value="touch">Berührung</option><option value="kulanz">Kulanz</option></select></div>
+          <div class="row"><label for="dDistH">Deine Entfernung (m)</label><input type="number" id="dDistH" min="1" max="25" step="0.1"></div>
+          <div class="row"><label for="dDistU">Simulierte Entfernung (m)</label><input type="number" id="dDistU" min="1" max="50" step="1"></div>
+          <div class="row"><label for="dVoice">Kommandos ansagen</label><input type="checkbox" id="dVoice" style="width:28px;height:28px;justify-self:end"></div>
+          <p class="mute" style="margin:0;font-size:14px">Ablauf: Nach „Feuer“ zwei Schuss auf Bravo. Kommt „Schießt noch“ (zwei kurze Töne), ein Schuss auf Alpha. Zeiten sind Platzhalter, bis du die echten Werte hast. Streng: verkleinertes 9-mm-Geschoss berührt die Zone. Berührung: dein Loch berührt sie. Kulanz: bis 2 mm daneben.</p>
+        </div>
+      </details>
+    </div>
     <div class="figs">
-      <div class="fig"><b id="fSum">0</b><small>Ringe</small></div>
-      <div class="fig"><b id="fDec">0,0</b><small>Zehntel</small></div>
-      <div class="fig"><b id="fAvg">–</b><small>Ø Schuss</small></div>
-      <div class="fig"><b id="fN">0</b><small>Schüsse</small></div>
+      <div class="fig"><b id="fSum">0</b><small id="fSumL">Ringe</small></div>
+      <div class="fig"><b id="fDec">0,0</b><small id="fDecL">Zehntel</small></div>
+      <div class="fig"><b id="fAvg">–</b><small id="fAvgL">Ø Schuss</small></div>
+      <div class="fig"><b id="fN">0</b><small id="fNL">Schüsse</small></div>
     </div>
     <div class="mpi">
       <svg id="mpiSvg" width="64" height="64" viewBox="-32 -32 64 64" aria-hidden="true"></svg>
@@ -301,11 +335,12 @@ th{color:var(--mute);font-weight:500}
       <div class="two"><button class="btn" id="suAuto">Ecken automatisch</button><button class="btn pri" id="suNext">Weiter</button></div>
     </div>
     <div id="su3" hidden style="display:grid;gap:12px">
-      <p style="margin:0">Die App richtet die Scheibe selbst auf. Steht sie trotzdem schief, „Drehen“. Die roten Kreise müssen auf den Ringlinien liegen, Ziehen verschiebt die Mitte.</p>
+      <p style="margin:0" id="su3Txt">Die App richtet die Scheibe selbst auf. Steht sie trotzdem schief, „Drehen“. Die roten Kreise müssen auf den Ringlinien liegen, Ziehen verschiebt die Mitte.</p>
       <div class="cw"><canvas id="rCv"></canvas></div>
       <div class="two"><button class="btn" id="suRot">Drehen ↻</button><button class="btn" id="suFit">Ringe erkennen</button><button class="btn" id="suRZoom" aria-pressed="false">Zoom</button></div>
-      <div class="row"><label for="suR10">Ø Zehnerring <span class="mute" id="suR10V"></span></label><input type="range" id="suR10" min="1" max="30" step="0.05"></div>
-      <div class="row"><label for="suW">Ringbreite <span class="mute" id="suWV"></span></label><input type="range" id="suW" min="1.5" max="16" step="0.05"></div>
+      <div class="row" id="suZsRow" hidden><label for="suZs">Größe der Schablone <span class="mute" id="suZsV"></span></label><input type="range" id="suZs" min="0.8" max="1.2" step="0.002"></div>
+      <div class="row" id="suR10Row"><label for="suR10">Ø Zehnerring <span class="mute" id="suR10V"></span></label><input type="range" id="suR10" min="1" max="30" step="0.05"></div>
+      <div class="row" id="suWRow"><label for="suW">Ringbreite <span class="mute" id="suWV"></span></label><input type="range" id="suW" min="1.5" max="16" step="0.05"></div>
       <div class="note" id="ringNote"></div>
       <button class="btn pri" id="suDone">Fertig</button>
     </div>

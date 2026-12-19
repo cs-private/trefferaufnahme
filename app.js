@@ -10,9 +10,10 @@ const tick = () => new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)
 const PRESETS = {
   lp14: { name: 'Sutter 14 × 14 cm', card: 140, r10: 6.4, w: 6.4, black: 8, grey: 7 },
   issf: { name: 'ISSF Luftpistole 10 m (17 × 17 cm)', card: 170, r10: 5.75, w: 8, black: 7, grey: 0 },
+  person: { name: 'Personenscheibe A–D (14 × 14 cm)', card: 140, type: 'zones' },
   custom: { name: 'Eigene Maße' }
 };
-const DEF = { settings: { preset: 'lp14', card: 140, r10: 6.4, w: 6.4, black: 8, grey: 7, cal: 4.5, series: 10, sens: 6, minThr: 22, mic: true, micThr: 0.3 }, calib: null, card: { n: 1, holes: [] }, session: null, shooters: ['Schütze 1'], shooter: 'Schütze 1', rEff: null, view: 'graph', zoom: true };
+const DEF = { settings: { preset: 'lp14', card: 140, r10: 6.4, w: 6.4, black: 8, grey: 7, cal: 4.5, series: 10, sens: 6, minThr: 22, mic: true, micThr: 0.3, type: 'rings', grade: 'touch', distH: 4, distU: 15, dT1: 8, dT2: 4, pNoch: 100, runs: 3, passHits: 6, voice: false }, calib: null, card: { n: 1, holes: [] }, session: null, shooters: ['Schütze 1'], shooter: 'Schütze 1', rEff: null, view: 'graph', zoom: true };
 const LS = {
   get(k, d) { try { const v = localStorage.getItem('tt.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
   set(k, v) { try { localStorage.setItem('tt.' + k, JSON.stringify(v)); } catch {} }
@@ -23,26 +24,45 @@ const canLive = (() => { try { return window.top === window.self && window.isSec
 // ---------- Zustand ----------
 function newSession() {
   const st = S.settings;
-  return { id: 'T' + uid(), shooter: S.shooter, start: Date.now(), shots: [], series: 1, target: { name: PRESETS[st.preset]?.name || 'Eigene Maße', card: st.card, r10: st.r10, w: st.w, black: st.black, grey: st.grey || 0, cal: st.cal } };
+  return { id: 'T' + uid(), shooter: S.shooter, start: Date.now(), shots: [], series: 1, target: { name: PRESETS[st.preset]?.name || 'Eigene Maße', type: st.type || 'rings', zs: S.calib?.zs || 1, card: st.card, r10: st.r10, w: st.w, black: st.black, grey: st.grey || 0, cal: st.cal } };
 }
 function save() { LS.set('state', S); }
 const tgt = () => ({ r10: S.settings.r10, w: S.settings.w, cal: S.settings.cal });
+const isZones = () => S.settings.type === 'zones';
+const ZN = { A: 'Alpha', B: 'Bravo', C: 'Charlie', D: 'Delta', '-': 'Fehler' };
+// Toleranz je Wertung in mm auf der Scheibe
+function tolFor(grade) {
+  const st = S.settings;
+  return grade === 'strict' ? 4.5 * st.distH / st.distU : grade === 'kulanz' ? st.cal / 2 + 2 : st.cal / 2;
+}
+const zuv = (s, zs) => [s.x / (zs || 1), -s.y / (zs || 1)];
+// Zone eines Schusses für die Anzeige: Mitte zählt, sonst nächste Wertungszone innerhalb der Toleranz
+function zoneShow(s, zs, grade = S.settings.grade) {
+  const [u, v] = zuv(s, zs), c = Core.zoneOf(u, v, 0);
+  if ('ABC'.includes(c)) return c;
+  const t = tolFor(grade) / (zs || 1);
+  for (const z of ['A', 'B', 'C']) if (Core.zoneDist(z, u, v) <= t) return z;
+  return c;
+}
+const zoneHit = (s, z, zs, grade = S.settings.grade) => { const [u, v] = zuv(s, zs); return Core.zoneDist(z, u, v) <= tolFor(grade) / (zs || 1); };
 const center = () => S.calib?.center || [S.settings.card / 2, S.settings.card / 2];
 function pushUndo() { undo.push(JSON.stringify({ shots: S.session.shots, holes: S.card.holes, series: S.session.series })); if (undo.length > 30) undo.shift(); }
 function rescore() {
   const t = tgt();
-  for (const s of S.session.shots) Object.assign(s, Core.score(Math.hypot(s.x, s.y), t));
-  Object.assign(S.session.target, { card: S.settings.card, r10: t.r10, w: t.w, black: S.settings.black, grey: S.settings.grey || 0, cal: t.cal, name: PRESETS[S.settings.preset]?.name || 'Eigene Maße' });
+  const zs = S.calib?.zs || 1;
+  for (const s of S.session.shots) Object.assign(s, isZones() ? { ring: 0, dec: 0, z: Core.zoneOf(...zuv(s, zs), 0) } : Core.score(Math.hypot(s.x, s.y), t));
+  Object.assign(S.session.target, { type: S.settings.type || 'rings', zs, card: S.settings.card, r10: t.r10, w: t.w, black: S.settings.black, grey: S.settings.grey || 0, cal: t.cal, name: PRESETS[S.settings.preset]?.name || 'Eigene Maße' });
 }
 function addShots(list, manualHit, sameHole) {
   pushUndo();
   const ss = S.session, len = S.settings.series, t = tgt();
   for (const p of list) {
     if (ss.shots.filter(s => s.s === ss.series).length >= len) ss.series++;
-    const sc = Core.score(Math.hypot(p.x, p.y), t);
-    const shot = { id: uid(), n: ss.shots.length + 1, x: r2(p.x), y: r2(p.y), ring: sc.ring, dec: sc.dec, s: ss.series, c: S.card.n, t: Date.now(), m: manualHit ? 1 : 0, same: sameHole ? +sameHole : 0 };
+    const sc = isZones() ? { ring: 0, dec: 0 } : Core.score(Math.hypot(p.x, p.y), t);
+    const shot = { id: uid(), n: ss.shots.length + 1, x: r2(p.x), y: r2(p.y), ring: sc.ring, dec: sc.dec, z: isZones() ? Core.zoneOf(...zuv(p, S.calib?.zs), 0) : undefined, s: ss.series, c: S.card.n, t: Date.now(), m: manualHit ? 1 : 0, same: sameHole ? +sameHole : 0 };
     ss.shots.push(shot);
     S.card.holes.push({ id: shot.id, x: shot.x, y: shot.y });
+    drillOnShot(shot);
   }
   sel = null; save(); render();
 }
@@ -182,7 +202,9 @@ function drawTarget(cv, o) {
   const ctx = cv.getContext('2d'), g = o.tg, cx = g.cx, cy = g.cy;
   const ringR = k => g.r10 + (10 - k) * g.w;
   let vb = [0, 0, g.card];
-  if (o.zoom) {
+  const zs = g.zs || 1;
+  if (o.zoom && g.type === 'zones') vb = [cx - 64 * zs, cy - 68 * zs, 128 * zs];
+  else if (o.zoom) {
     let m = ringR(7) + 3;
     for (const s of o.shots) m = Math.max(m, Math.hypot(s.x, s.y) + g.cal);
     m = Math.min(m, g.card / 2);
@@ -195,6 +217,23 @@ function drawTarget(cv, o) {
     ctx.drawImage(o.img, (0 - vb[0]) * k, (0 - vb[1]) * k, g.card * k, g.card * k);
     ctx.globalAlpha = 1;
     if (o.view === 'diff' && o.mask) ctx.drawImage(o.mask, (0 - vb[0]) * k, (0 - vb[1]) * k, g.card * k, g.card * k);
+  } else if (g.type === 'zones') {
+    ctx.fillStyle = '#f4f3ee'; ctx.fillRect((0 - vb[0]) * k, (0 - vb[1]) * k, g.card * k, g.card * k);
+    const T = Core.ZT, P = (u, v) => [X(zs * u), Y(-zs * v)], L0 = Math.max(1, 0.5 * k * zs);
+    const rr = (z, fill) => {
+      const [x0, y0] = P(z.cx - z.hw, z.cy - z.hh), w = 2 * z.hw * zs * k, h = 2 * z.hh * zs * k, r = z.r * zs * k;
+      ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x0, y0, w, h, r) : ctx.rect(x0, y0, w, h);
+      if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+      ctx.lineWidth = L0; ctx.strokeStyle = '#1a1b1c'; ctx.stroke();
+    };
+    rr(T.D, '#e6e4dc'); rr(T.A, '#f4f3ee'); rr(T.B, '#f4f3ee'); rr(T.C, '#f4f3ee');
+    ctx.beginPath();
+    let [a, b] = P(0, -T.B.hh); ctx.moveTo(a, b); [a, b] = P(0, T.B.hh); ctx.lineTo(a, b);
+    for (const v of [-T.cross, T.cross]) { [a, b] = P(-T.B.hw, v); ctx.moveTo(a, b); [a, b] = P(T.B.hw, v); ctx.lineTo(a, b); }
+    ctx.stroke();
+    for (const [u, v] of T.rings) for (const r of T.ringR) { const [x, y] = P(u, v); ctx.beginPath(); ctx.arc(x, y, r * zs * k, 0, 7); ctx.stroke(); }
+    ctx.fillStyle = '#1a1b1c'; ctx.font = `600 ${Math.max(10, 5 * zs * k)}px Inter, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    for (const [t, u, v] of [['A', 0, -45], ['B', 0, 0], ['C', 0, 41.5], ['D', -32.6, 0], ['D', 32.6, 0]]) { const [x, y] = P(u, v); ctx.fillText(t, x, y); }
   } else {
     ctx.fillStyle = '#f4f3ee'; ctx.fillRect((0 - vb[0]) * k, (0 - vb[1]) * k, g.card * k, g.card * k);
     const rb = ringR(g.black), px = X(0), py = Y(0), rg = g.grey ? ringR(g.grey) : 0, dark = Math.max(rb, rg);
@@ -244,7 +283,7 @@ function drawTarget(cv, o) {
 }
 const DEMO = [[3.1, 2.2], [-4.4, -1.5], [1.2, -6.8], [7.5, 4.9], [-2.3, 9.1]].map(([x, y], i) => ({ id: 'd' + i, n: i + 1, x, y, s: 1 }));
 let tview = null;
-function geo() { const st = S.settings, [cx, cy] = center(); return { card: st.card, r10: st.r10, w: st.w, black: st.black, grey: st.grey || 0, cal: st.cal, cx, cy }; }
+function geo() { const st = S.settings, [cx, cy] = center(); return { type: st.type || 'rings', zs: S.calib?.zs || 1, card: st.card, r10: st.r10, w: st.w, black: st.black, grey: st.grey || 0, cal: st.cal, cx, cy }; }
 function drawMain() {
   const ss = S.session, demo = !S.calib && !ss.shots.length;
   const shots = demo ? DEMO : ss.shots, curSer = ss.series;
@@ -276,8 +315,13 @@ function render() {
   $('bZoom').setAttribute('aria-pressed', String(S.zoom));
   drawMain();
   const shots = demo ? DEMO.map(s => ({ ...s, ...Core.score(Math.hypot(s.x, s.y), tgt()) })) : ss.shots;
-  const last = shots.at(-1);
-  if (last) {
+  const last = shots.at(-1), Z = isZones() && !demo, zs = S.calib?.zs || 1;
+  if (last && Z) {
+    const z = zoneShow(last, zs), inC = Core.zoneOf(...zuv(last, zs), 0);
+    $('lastDec').textContent = z === '-' ? '✕' : z;
+    $('lastRing').textContent = `Schuss ${last.n} · ${ZN[z]}`;
+    $('lastPos').textContent = `${fmt(Math.hypot(last.x, last.y))} mm von der Mitte${z !== inC ? ' · Berührung' : ''}${last.same ? ' · selbes Loch' : last.m ? ' · manuell' : ''}`;
+  } else if (last) {
     $('lastDec').textContent = fmt(last.dec);
     $('lastRing').textContent = demo ? `Beispiel · ${last.ring}er` : `Schuss ${last.n} · ${last.ring}er`;
     $('lastPos').textContent = `${clock(last.x, last.y)} Uhr · ${fmt(Math.hypot(last.x, last.y))} mm von der Mitte${last.same === 2 ? ' · selbes Loch, geschätzt' : last.same ? ' · selbes Loch' : last.m ? ' · manuell' : ''}`;
@@ -286,8 +330,15 @@ function render() {
     $('lastPos').textContent = S.calib ? 'Schießen, dann „Foto nach Schuss“' : 'Richte zuerst die Scheibe ein';
   }
   const t = sums(shots);
-  $('fSum').textContent = t.ring; $('fDec').textContent = fmt(t.dec); $('fN').textContent = shots.length;
-  $('fAvg').textContent = shots.length ? fmt(t.dec / shots.length) : '–';
+  if (Z) {
+    const c = { A: 0, B: 0, C: 0, X: 0 }; for (const s of shots) { const z = zoneShow(s, zs); c['ABC'.includes(z) ? z : 'X']++; }
+    $('fSum').textContent = c.A; $('fDec').textContent = c.B; $('fAvg').textContent = c.C; $('fN').textContent = c.X;
+    $('fSumL').textContent = 'Alpha'; $('fDecL').textContent = 'Bravo'; $('fAvgL').textContent = 'Charlie'; $('fNL').textContent = 'Delta/Fehler';
+  } else {
+    $('fSum').textContent = t.ring; $('fDec').textContent = fmt(t.dec); $('fN').textContent = shots.length;
+    $('fAvg').textContent = shots.length ? fmt(t.dec / shots.length) : '–';
+    $('fSumL').textContent = 'Ringe'; $('fDecL').textContent = 'Zehntel'; $('fAvgL').textContent = 'Ø Schuss'; $('fNL').textContent = 'Schüsse';
+  }
   const cur = shots.filter(s => s.s === (demo ? 1 : ss.series));
   const svg = $('mpiSvg');
   if (cur.length > 1) {
@@ -307,8 +358,9 @@ function render() {
   const keys = Object.keys(groups).map(Number).sort((a, b) => b - a);
   $('series').innerHTML = keys.map(k => {
     const g = groups[k], su = sums(g);
-    return `<div class="ser"><h3><span>Serie ${k}${k === ss.series && !demo ? ' · läuft' : ''}</span><span>${su.ring} · ${fmt(su.dec)}</span></h3><div class="chips">` +
-      g.map(s => `<button class="chip${s.id === last.id ? ' last' : ''}" data-id="${esc(s.id)}" aria-pressed="${s.id === sel}">${fmt(s.dec)}<small>${s.n}${s.same === 2 ? ' ≈' : s.same ? ' =' : ''}</small></button>`).join('') + '</div></div>';
+    const head = Z ? g.filter(s => 'ABC'.includes(zoneShow(s, zs))).length + ' von ' + g.length + ' in A–C' : `${su.ring} · ${fmt(su.dec)}`;
+    return `<div class="ser"><h3><span>Serie ${k}${k === ss.series && !demo ? ' · läuft' : ''}</span><span>${head}</span></h3><div class="chips">` +
+      g.map(s => `<button class="chip${s.id === last.id ? ' last' : ''}" data-id="${esc(s.id)}" aria-pressed="${s.id === sel}">${Z ? zoneShow(s, zs).replace('-', '✕') : fmt(s.dec)}<small>${s.n}${s.same === 2 ? ' ≈' : s.same ? ' =' : ''}</small></button>`).join('') + '</div></div>';
   }).join('') || '';
   $('bUndo').disabled = !undo.length;
   $('bNextSer').disabled = !cur.length || demo;
@@ -324,7 +376,9 @@ function render() {
   $('bLive').classList.toggle('dark', live); $('bLive').classList.toggle('pri', !live);
   const sh = ss.shots.find(s => s.id === sel);
   $('selbar').hidden = !sh;
-  if (sh) $('selTxt').textContent = `Schuss ${sh.n} · ${fmt(sh.dec)} (${sh.ring}er)`;
+  if (sh) $('selTxt').textContent = Z ? `Schuss ${sh.n} · ${ZN[zoneShow(sh, zs)]}` : `Schuss ${sh.n} · ${fmt(sh.dec)} (${sh.ring}er)`;
+  $('drill').hidden = !(isZones() && canLive && S.calib);
+  renderDrill();
   if (manual) $('info').textContent = 'Tippe auf die Scheibe, um einen Treffer zu setzen.';
   renderShooters();
 }
@@ -455,7 +509,7 @@ function renderSet() {
 }
 function applyPreset(k) {
   const p = PRESETS[k]; S.settings.preset = k;
-  if (p.card) Object.assign(S.settings, { card: p.card, r10: p.r10, w: p.w, black: p.black, grey: p.grey || 0 });
+  if (p.card) Object.assign(S.settings, p.type === 'zones' ? { card: p.card, type: 'zones' } : { card: p.card, r10: p.r10, w: p.w, black: p.black, grey: p.grey || 0, type: 'rings' });
 }
 $('stPreset').onchange = e => {
   const old = S.settings.card; applyPreset(e.target.value);
@@ -505,6 +559,7 @@ function closeSetup() {
 function suStep(n) {
   SU.step = n;
   for (const i of [1, 2, 3]) { $('su' + i).hidden = i !== n; $('sp' + i).classList.toggle('on', i <= n); }
+  $('sp3').textContent = isZones() ? '3 Zonen' : '3 Ringe';
   if (n === 2) { renderPresetSel(); requestAnimationFrame(drawCorners); }
   if (n === 3) requestAnimationFrame(drawRings);
   $('setup').scrollTop = 0;
@@ -618,8 +673,29 @@ function suWarp() {
   SU.center = fc.ok ? [fc.x / PPM, fc.y / PPM] : [S.settings.card / 2, S.settings.card / 2];
   return fc;
 }
-$('suRot').onclick = () => { SU.rot = ((SU.rot || 0) + 1) % 4; suWarp(); drawRings(); };
+$('suRot').onclick = () => { SU.rot = ((SU.rot || 0) + 1) % 4; suWarp(); if (isZones()) zoneFitNow(); drawRings(); };
+$('suZs').oninput = e => { SU.zs = +e.target.value; drawRings(); };
+function zoneFitNow() {
+  const f = Core.fitTemplate(SU.ref, PPM, S.settings.card);
+  SU.center = [f.tx, f.ty]; SU.zs = f.s;
+  return f;
+}
+function setupZones() {
+  suWarp();
+  let f = zoneFitNow();
+  SU.autoRot = !!f.k;
+  // Schablone gedreht gefunden: Bild aufrichten und neu anlegen
+  if (f.k) { SU.rot = ((SU.rot || 0) + 4 - f.k) % 4; suWarp(); f = zoneFitNow(); }
+  SU.zoom = false; $('suRZoom').setAttribute('aria-pressed', 'false');
+  $('ringNote').textContent = (f.ok ? 'Zonen erkannt' : 'Zonen nicht sicher erkannt, bitte Lage prüfen') + (SU.autoRot ? ', Scheibe aufgerichtet.' : '.');
+  suStep(3);
+}
 $('suNext').onclick = () => {
+  const zones = isZones();
+  $('su3Txt').textContent = zones ? 'Die App legt die Zonen selbst auf die Scheibe und richtet sie auf. Die roten Linien müssen auf den gedruckten Linien liegen. Ziehen verschiebt, der Regler ändert die Größe.' : 'Die App richtet die Scheibe selbst auf. Steht sie trotzdem schief, „Drehen“. Die roten Kreise müssen auf den Ringlinien liegen, Ziehen verschiebt die Mitte.';
+  $('suZsRow').hidden = !zones; $('suR10Row').hidden = zones; $('suWRow').hidden = zones;
+  $('suFit').textContent = zones ? 'Zonen erkennen' : 'Ringe erkennen';
+  if (zones) return setupZones();
   let fc = suWarp();
   // Lage automatisch: Ringzahlen waagerecht, Aufdruck unten
   const o = Core.orientation(SU.ref, SU.center[0] * PPM, SU.center[1] * PPM, PPM);
@@ -640,13 +716,14 @@ function syncRingInputs() {
   $('suR10').value = SU.r10 * 2; $('suW').value = SU.w;
   $('suR10V').textContent = fmt(SU.r10 * 2, 2) + ' mm'; $('suWV').textContent = fmt(SU.w, 2) + ' mm';
 }
-$('suFit').onclick = () => { fitRingsNow(true); drawRings(); };
+$('suFit').onclick = () => { if (isZones()) { const f = zoneFitNow(); $('ringNote').textContent = f.ok ? 'Zonen erkannt.' : 'Zonen nicht sicher erkannt, bitte Lage prüfen.'; } else fitRingsNow(true); drawRings(); };
 $('suRZoom').onclick = () => { SU.zoom = !SU.zoom; $('suRZoom').setAttribute('aria-pressed', String(SU.zoom)); drawRings(); };
 $('suR10').oninput = e => { SU.r10 = +e.target.value / 2; syncRingInputs(); drawRings(); };
 $('suW').oninput = e => { SU.w = +e.target.value; syncRingInputs(); drawRings(); };
 let rv = null;
 function drawRings() {
   if (!SU?.view) return;
+  if (isZones()) return drawZonesSetup();
   syncRingInputs();
   const cv = $('rCv'), size = Math.min($('su3').clientWidth, window.innerHeight * 0.62, 720), dpr = Math.min(3, window.devicePixelRatio || 1);
   cv.style.width = size + 'px'; cv.style.height = size + 'px'; cv.width = size * dpr; cv.height = size * dpr;
@@ -660,6 +737,19 @@ function drawRings() {
   for (let i = 0; i < 10; i++) { ctx.beginPath(); ctx.arc(X, Y, (SU.r10 + i * SU.w) * k, 0, 7); ctx.stroke(); }
   ctx.strokeStyle = '#21d07a'; ctx.lineWidth = 2 * dpr;
   ctx.beginPath(); ctx.moveTo(X - 10 * dpr, Y); ctx.lineTo(X + 10 * dpr, Y); ctx.moveTo(X, Y - 10 * dpr); ctx.lineTo(X, Y + 10 * dpr); ctx.stroke();
+  rv = { k: k / dpr };
+}
+function drawZonesSetup() {
+  const cv = $('rCv'), size = Math.min($('su3').clientWidth, window.innerHeight * 0.62, 720), dpr = Math.min(3, window.devicePixelRatio || 1);
+  cv.style.width = size + 'px'; cv.style.height = size + 'px'; cv.width = size * dpr; cv.height = size * dpr;
+  const ctx = cv.getContext('2d'), card = S.settings.card, [cx, cy] = SU.center, zs = SU.zs || 1;
+  const vb = SU.zoom ? [cx - 30 * zs, cy - 30 * zs, 60 * zs] : [0, 0, card], k = cv.width / vb[2];
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, cv.width, cv.height);
+  ctx.drawImage(SU.view, -vb[0] * k, -vb[1] * k, card * k, card * k);
+  ctx.fillStyle = '#ff2a1c';
+  const d = Math.max(1.5, 1.1 * dpr);
+  for (const [u, v] of Core.templatePoints(0.6)) ctx.fillRect((cx + zs * u - vb[0]) * k - d / 2, (cy + zs * v - vb[1]) * k - d / 2, d, d);
+  $('suZs').value = zs; $('suZsV').textContent = Math.round(zs * 100) + ' %';
   rv = { k: k / dpr };
 }
 $('rCv').addEventListener('pointerdown', e => { if (!rv) return; SU.rdrag = { x: e.clientX, y: e.clientY, c: SU.center.slice() }; $('rCv').setPointerCapture(e.pointerId); });
@@ -686,8 +776,8 @@ $('suDone').onclick = () => {
     S.card.holes.forEach(move);
     S.session.shots.forEach(s => { const h = S.card.holes.find(h => h.id === s.id); if (h) { s.x = h.x; s.y = h.y; } else if (s.c === S.card.n && !ids.has(s.id)) move(s); });
   }
-  S.calib = { corners: fin.map(p => p.map(r2)), iw: SU.iw, ih: SU.ih, center: SU.center.map(v => r2(v)), live: !!SU.live, rot: SU.rot || 0 };
-  if (Math.abs(SU.r10 - S.settings.r10) > 0.01 || Math.abs(SU.w - S.settings.w) > 0.01) { S.settings.r10 = r2(SU.r10); S.settings.w = r2(SU.w); S.settings.preset = 'custom'; }
+  S.calib = { corners: fin.map(p => p.map(r2)), iw: SU.iw, ih: SU.ih, center: SU.center.map(v => r2(v)), live: !!SU.live, rot: SU.rot || 0, zs: isZones() ? +(SU.zs || 1).toFixed(4) : undefined };
+  if (!isZones() && Math.abs(SU.r10 - S.settings.r10) > 0.01 || Math.abs(SU.w - S.settings.w) > 0.01) { S.settings.r10 = r2(SU.r10); S.settings.w = r2(SU.w); S.settings.preset = 'custom'; }
   if (!keep) { S.card = { n: S.card.n + 1, holes: [] }; }
   rescore();
   setRef(SU.ref);
@@ -742,8 +832,8 @@ function micPoll() {
   let pk = 0; for (const v of m.buf) { const a = v < 0 ? -v : v; if (a > pk) pk = a; }
   const now = performance.now(), thr = Math.max(S.settings.micThr, 6 * m.base);
   $('micLvl').style.width = Math.min(100, pk / thr * 100).toFixed(0) + '%';
-  if (pk >= thr && now - m.lastShot > 1200) {
-    m.lastShot = now; L.shot = Date.now(); L.pending = null;
+  if (pk >= thr && now - m.lastShot > 300 && now > (L.muteUntil || 0)) {
+    m.lastShot = now; L.shot = Date.now(); L.pending = null; drillMic(now);
     if (L.timer) $('liveState').textContent = 'Live · Schuss gehört';
   } else m.base = 0.995 * m.base + 0.005 * Math.min(pk, 0.2);
 }
@@ -822,6 +912,108 @@ function pickSameHole() {
   const m = mean(pts);
   return holes.reduce((b, h) => Math.hypot(h.x - m.x, h.y - m.y) < Math.hypot(b.x - m.x, b.y - m.y) ? h : b);
 }
+// ---------- Übung: 2 × Bravo, auf „Schießt noch“ 1 × Alpha ----------
+const DR = { phase: 'idle', t0: 0, t2: 0, got: [], micT: [], extra: false, timer: 0, tick: 0, runs: [] };
+function drillOnShot(shot) { if (DR.phase === 'fire' || DR.phase === 'fire2') DR.got.push({ id: shot.id, x: shot.x, y: shot.y, det: performance.now(), ph: DR.phase === 'fire' ? 1 : 2 }); }
+function drillMic(t) { if (DR.phase === 'wait' || DR.phase === 'fire' || DR.phase === 'fire2') DR.micT.push(t); }
+function tone(f, ms, at = 0) {
+  const a = L.audio; if (!a) return;
+  try { const o = a.createOscillator(), g = a.createGain(); o.frequency.value = f; g.gain.value = 0.3; o.connect(g); g.connect(a.destination); const t = a.currentTime + at; o.start(t); o.stop(t + ms / 1000); } catch {}
+}
+function say(txt) {
+  try { if (!S.settings.voice || !window.speechSynthesis) return 0; const u = new SpeechSynthesisUtterance(txt); u.lang = 'de-DE'; u.rate = 1.15; speechSynthesis.speak(u); return 1300; } catch { return 0; }
+}
+// eigene Töne dürfen nicht als Schuss zählen
+function signal(kind) {
+  let mute = 0;
+  if (kind === 'start') { tone(1000, 450); mute = Math.max(650, say('Feuer')); }
+  else if (kind === 'noch') { tone(1300, 140); tone(1300, 140, 0.22); mute = Math.max(600, say('Schießt noch')); }
+  else { tone(600, 300); mute = 500; }
+  L.muteUntil = performance.now() + mute;
+}
+function setDS(cls, txt) { const e = $('drillState'); e.className = 'dstate' + (cls ? ' ' + cls : ''); e.textContent = txt; }
+function drillStart() {
+  if (!L.timer) { toast('Erst „Live starten“, dann den Durchgang.'); return; }
+  if (DR.runs.length >= S.settings.runs) DR.runs = [];
+  L.audio?.resume?.();
+  Object.assign(DR, { phase: 'wait', got: [], micT: [], extra: false });
+  setDS('wait', 'Bereitmachen …');
+  clearTimeout(DR.timer);
+  DR.timer = setTimeout(() => {
+    DR.phase = 'fire'; DR.t0 = performance.now(); signal('start'); setDS('go', 'Feuer · 2 × Bravo');
+    clearInterval(DR.tick); DR.tick = setInterval(drillTick, 150);
+  }, 2500 + Math.random() * 2500);
+  renderDrill();
+}
+function drillAbort() { clearTimeout(DR.timer); clearInterval(DR.tick); DR.phase = 'idle'; setDS('', 'Abgebrochen'); renderDrill(); }
+function drillTick() {
+  const now = performance.now(), st = S.settings, grace = 1600, n1 = DR.got.filter(g => g.ph === 1).length;
+  if (DR.phase === 'fire') {
+    if (n1 >= 2 || now > DR.t0 + st.dT1 * 1000 + grace) {
+      if (Math.random() * 100 < st.pNoch) { DR.phase = 'fire2'; DR.extra = true; DR.t2 = now; signal('noch'); setDS('go', 'Schießt noch · Alpha'); }
+      else drillFinish();
+    } else setDS('go', `Feuer · 2 × Bravo · ${fmt((now - DR.t0) / 1000)} s`);
+  } else if (DR.phase === 'fire2') {
+    if (DR.got.some(g => g.ph === 2) || now > DR.t2 + st.dT2 * 1000 + grace) drillFinish();
+    else setDS('go', `Schießt noch · Alpha · ${fmt((now - DR.t2) / 1000)} s`);
+  }
+}
+// Schusszeit: frühester noch freier Knall bis 3,5 s vor der Erkennung des Lochs, sonst Erkennung minus 1 s
+function assignShotTimes() {
+  const used = new Set(), mt = DR.micT.slice().sort((a, b) => a - b);
+  for (const g of DR.got) {
+    const i = mt.findIndex((t, j) => !used.has(j) && t <= g.det - 250 && t >= g.det - 3500);
+    if (i >= 0) { used.add(i); g.tm = mt[i]; } else g.tm = g.det - 1000;
+  }
+}
+const shotTimes = (list, t0) => list.map(g => (g.tm - t0) / 1000);
+function drillFinish() {
+  clearInterval(DR.tick); DR.phase = 'done'; signal('end');
+  const st = S.settings, end = performance.now() + 1;
+  const p1 = DR.got.filter(g => g.ph === 1), p2 = DR.got.filter(g => g.ph === 2);
+  assignShotTimes();
+  const T1 = shotTimes(p1, DR.t0), T2 = DR.extra ? shotTimes(p2, DR.t2) : [];
+  const rows = [];
+  for (let i = 0; i < 2; i++) rows.push(p1[i] ? { need: 'B', x: p1[i].x, y: p1[i].y, t: +T1[i].toFixed(2), inTime: T1[i] >= 0 && T1[i] <= st.dT1, early: T1[i] < 0 } : { need: 'B', miss: true });
+  for (let i = 2; i < p1.length; i++) rows.push({ need: '-', x: p1[i].x, y: p1[i].y, t: +T1[i].toFixed(2), early: true });
+  if (DR.extra) rows.push(p2[0] ? { need: 'A', x: p2[0].x, y: p2[0].y, t: +T2[0].toFixed(2), inTime: T2[0] >= 0 && T2[0] <= st.dT2, early: T2[0] < 0 } : { need: 'A', miss: true });
+  const run = { rows, at: Date.now(), zs: S.calib?.zs || 1 };
+  DR.runs.push(run);
+  (S.session.drills ||= []).push({ ...run, dT1: st.dT1, dT2: st.dT2 });
+  save();
+  const ok = runOk(run);
+  setDS('', `Durchgang ${DR.runs.length}: ${ok.hits} von ${ok.of}`);
+  renderDrill();
+}
+function runOk(run, grade = S.settings.grade) {
+  let hits = 0, of = 0;
+  for (const r of run.rows) { if (r.need === '-') continue; of++; if (!r.miss && !r.early && r.inTime && zoneHit(r, r.need, run.zs, grade)) hits++; }
+  return { hits, of };
+}
+function renderDrill() {
+  if ($('drill').hidden) return;
+  const st = S.settings, runs = DR.runs.slice(0, st.runs), busy = DR.phase === 'wait' || DR.phase === 'fire' || DR.phase === 'fire2';
+  $('drillCnt').textContent = `${runs.length} / ${st.runs} Durchgänge`;
+  $('drillRuns').innerHTML = runs.map((r, i) => `<div><b>Durchgang ${i + 1}</b>` + r.rows.map(x => {
+    if (x.miss) return `<span class="bad">${x.need}: kein Treffer</span>`;
+    if (x.early) return `<span class="bad">${x.need === '-' ? ZN[zoneShow(x, r.zs)] + ' ohne Kommando' : x.need + ': vor dem Signal'}</span>`;
+    const hit = zoneHit(x, x.need, r.zs), z = zoneShow(x, r.zs);
+    return `<span class="${hit && x.inTime ? 'ok' : 'bad'}">${x.need} ${hit ? '✓' : '✕ ' + (z === '-' ? 'Fehler' : z)} ${fmt(x.t)} s${x.inTime ? '' : ' zu spät'}</span>`;
+  }).join('') + `<span>→ ${runOk(r).hits}/${runOk(r).of}</span></div>`).join('');
+  const sum = g => runs.reduce((a, r) => a + runOk(r, g).hits, 0), of = runs.reduce((a, r) => a + runOk(r).of, 0), tot = sum(st.grade);
+  const done = runs.length >= st.runs;
+  $('drillSum').innerHTML = !runs.length ? '' : (done ? (tot >= st.passHits ? `<span class="ok">Bestanden: ${tot} von ${of} Treffern</span>` : `<span class="bad">Nicht bestanden: ${tot} von ${of}, nötig ${st.passHits}</span>`) : `${tot} von ${of} Treffern bisher`) +
+    `<div class="mute" style="font:500 14px Inter,sans-serif;margin-top:4px">Streng ${sum('strict')} · Berührung ${sum('touch')} · Kulanz ${sum('kulanz')}</div>`;
+  $('bDrill').textContent = busy ? 'Abbrechen' : done ? 'Neue Prüfung starten' : `Durchgang ${runs.length + 1} starten`;
+  for (const [id, k] of [['dT1', 'dT1'], ['dT2', 'dT2'], ['dP', 'pNoch'], ['dRuns', 'runs'], ['dPass', 'passHits'], ['dDistH', 'distH'], ['dDistU', 'distU']]) if (document.activeElement !== $(id)) $(id).value = st[k];
+  $('dGrade').value = st.grade; $('dVoice').checked = !!st.voice;
+}
+$('bDrill').onclick = () => { const busy = DR.phase === 'wait' || DR.phase === 'fire' || DR.phase === 'fire2'; if (busy) drillAbort(); else drillStart(); };
+$('bDrillNew').onclick = () => { drillAbort(); DR.runs = []; setDS('', 'Bereit'); renderDrill(); };
+for (const [id, k, int] of [['dT1', 'dT1'], ['dT2', 'dT2'], ['dP', 'pNoch', 1], ['dRuns', 'runs', 1], ['dPass', 'passHits', 1], ['dDistH', 'distH'], ['dDistU', 'distU']])
+  $(id).addEventListener('change', e => { const v = parseFloat(String(e.target.value).replace(',', '.')); if (isFinite(v) && v >= 0) { S.settings[k] = int ? Math.round(v) : v; save(); } render(); });
+$('dGrade').onchange = e => { S.settings.grade = e.target.value; save(); render(); };
+$('dVoice').onchange = e => { S.settings.voice = e.target.checked; save(); };
 function sameHits(a, b) { return a.length === b.length && a.every(p => b.some(q => Math.hypot(p.x - q.x, p.y - q.y) < 1.2)); }
 function liveTick() {
   const vd = $('lvMini');
@@ -829,7 +1021,8 @@ function liveTick() {
   const now = Date.now(), since = now - L.shot;
   const inWin = L.shot > 0 && since >= 450 && since < 4000;
   // mit Mikrofon: nach dem Knall sofort, sonst alle 3 s zur Sicherheit; ohne Mikrofon laufend
-  const due = inWin || L.pending || now - L.bg > (L.mic ? 3000 : 400);
+  const drilling = DR.phase === 'fire' || DR.phase === 'fire2';
+  const due = inWin || L.pending || now - L.bg > (drilling ? 300 : L.mic ? 3000 : 400);
   if (!due || (L.shot > 0 && since < 450)) return;
   L.busy = true; L.bg = now;
   const idle = L.mic ? 'Live · wartet auf Schuss' : 'Live · beobachtet';
@@ -955,23 +1148,29 @@ function renderHist() {
   const list = histList();
   $('hNote').textContent = Store.note || (list.length ? `${list.length} Trainings` : 'Noch keine gespeicherten Trainings. „Training speichern“ legt sie hier ab.');
   // Streubild der letzten 10 Trainings
-  const recent = list.slice(0, 10), shots = recent.flatMap(s => s.shots.map((x, i) => ({ ...x, id: s.id + i })));
+  const ty = list[0]?.target?.type || 'rings';
+  const recent = list.filter(s => (s.target?.type || 'rings') === ty).slice(0, 10), shots = recent.flatMap(s => s.shots.map((x, i) => ({ ...x, id: s.id + i })));
   const g0 = recent[0]?.target || S.settings;
-  const g = { card: g0.card, r10: g0.r10, w: g0.w, black: g0.black, grey: g0.grey || 0, cal: g0.cal, cx: g0.card / 2, cy: g0.card / 2 };
+  const g = { type: ty, zs: g0.zs || 1, card: g0.card, r10: g0.r10, w: g0.w, black: g0.black, grey: g0.grey || 0, cal: g0.cal, cx: g0.card / 2, cy: g0.card / 2 };
   const m = shots.length ? mean(shots) : null;
   drawTarget($('aggCv'), { tg: g, shots, heat: true, zoom: true, mpi: shots.length > 1 ? m : null });
+  const zq = s => s.shots.length ? s.shots.filter(x => 'ABC'.includes(zoneShow(x, s.target?.zs))).length / s.shots.length * 100 : 0;
   const rows = recent.slice().reverse().map(s => {
-    const su = sums(s.shots), avg = s.shots.length ? su.dec / s.shots.length : 0;
+    const su = sums(s.shots), avg = ty === 'zones' ? zq(s) : s.shots.length ? su.dec / s.shots.length : 0;
     const d = new Date(s.start);
     return { label: `${d.getDate()}.${d.getMonth() + 1}.`, avg };
   });
-  const lo = Math.min(...rows.map(r => r.avg), 10) - 0.5, hi = 10.9;
-  $('trend').innerHTML = `<b style="font-family:var(--head)">${shots.length ? `Ø ${fmt(sums(shots).dec / shots.length)} pro Schuss · Treffpunkt ${lage(m)}` : 'Durchschnitt je Training'}</b>` +
-    (rows.length ? rows.map(r => `<div class="trow"><span>${esc(r.label)}</span><i style="width:${Math.max(3, (r.avg - lo) / (hi - lo) * 100).toFixed(1)}%"></i><em>${fmt(r.avg)}</em></div>`).join('') + '<span class="mute" style="font-size:13px">Letzte 10 Trainings, Zehntelwertung. Grünes Kreuz im Streubild: mittlere Treffpunktlage.</span>' : '<span class="mute">Erscheint nach dem ersten gespeicherten Training.</span>');
+  const lo = ty === 'zones' ? 0 : Math.min(...rows.map(r => r.avg), 10) - 0.5, hi = ty === 'zones' ? 100 : 10.9;
+  const allQ = shots.length ? shots.filter(x => 'ABC'.includes(zoneShow(x, g.zs))).length / shots.length * 100 : 0;
+  $('trend').innerHTML = `<b style="font-family:var(--head)">${shots.length ? (ty === 'zones' ? `${Math.round(allQ)} % in A–C` : `Ø ${fmt(sums(shots).dec / shots.length)} pro Schuss`) + ` · Treffpunkt ${lage(m)}` : 'Durchschnitt je Training'}</b>` +
+    (rows.length ? rows.map(r => `<div class="trow"><span>${esc(r.label)}</span><i style="width:${Math.max(3, (r.avg - lo) / (hi - lo) * 100).toFixed(1)}%"></i><em>${ty === 'zones' ? Math.round(r.avg) + ' %' : fmt(r.avg)}</em></div>`).join('') + `<span class="mute" style="font-size:13px">Letzte 10 Trainings, ${ty === 'zones' ? 'Anteil der Treffer in A, B und C' : 'Zehntelwertung'}. Grünes Kreuz im Streubild: mittlere Treffpunktlage.</span>` : '<span class="mute">Erscheint nach dem ersten gespeicherten Training.</span>');
   $('sessList').innerHTML = list.map(s => {
     const su = sums(s.shots), d = new Date(s.start);
     const ds = d.toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'short' }) + ', ' + d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
-    return `<div class="sess"><button data-id="${esc(s.id)}" aria-expanded="${openId === s.id}"><b>${esc(s.shooter)} · ${s.shots.length} Schuss</b><span class="mute" style="font-size:14px">${esc(ds)} · Ø ${s.shots.length ? fmt(su.dec / s.shots.length) : '–'}</span><span class="sc">${su.ring}<br><small class="mute" style="font-size:13px">${fmt(su.dec)}</small></span></button>${openId === s.id ? detailHtml(s) : ''}</div>`;
+    const zt = s.target?.type === 'zones', dr = (s.drills || []);
+    const side = zt ? `${Math.round(zq(s))} %<br><small class="mute" style="font-size:13px">A–C</small>` : `${su.ring}<br><small class="mute" style="font-size:13px">${fmt(su.dec)}</small>`;
+    const sub = zt ? (dr.length ? `${dr.length} Durchgänge · ${dr.reduce((a, r) => a + runOk(r).hits, 0)} von ${dr.reduce((a, r) => a + runOk(r).of, 0)} Treffern` : 'Personenscheibe') : `Ø ${s.shots.length ? fmt(su.dec / s.shots.length) : '–'}`;
+    return `<div class="sess"><button data-id="${esc(s.id)}" aria-expanded="${openId === s.id}"><b>${esc(s.shooter)} · ${s.shots.length} Schuss</b><span class="mute" style="font-size:14px">${esc(ds)} · ${sub}</span><span class="sc">${side}</span></button>${openId === s.id ? detailHtml(s) : ''}</div>`;
   }).join('');
   if (openId) { const s = list.find(x => x.id === openId); const cv = document.querySelector('.sdet canvas'); if (s && cv) drawTarget(cv, { tg: { ...s.target, cx: s.target.card / 2, cy: s.target.card / 2 }, shots: s.shots.map((x, i) => ({ ...x, id: 'h' + i })), zoom: true }); }
 }
@@ -980,8 +1179,8 @@ function detailHtml(s) {
   const sp = spread(s.shots), m = s.shots.length ? mean(s.shots) : { x: 0, y: 0 };
   return `<div class="sdet"><canvas aria-label="Treffer dieses Trainings"></canvas>
   <div>Treffpunkt ${lage(m)} · Streukreis ${fmt(sp + (s.target?.cal || 4.5))} mm · ${esc(s.target?.name || '')}</div>
-  <div class="scroll"><table><thead><tr><th>Serie</th><th>Schüsse</th><th>Ringe</th><th>Zehntel</th></tr></thead><tbody>` +
-    Object.keys(g).map(k => { const su = sums(g[k]); return `<tr><td>${esc(k)}</td><td>${g[k].map(x => fmt(x.dec)).join(' ')}</td><td>${su.ring}</td><td>${fmt(su.dec)}</td></tr>`; }).join('') +
+  <div class="scroll"><table><thead><tr><th>Serie</th><th>Schüsse</th><th>${s.target?.type === 'zones' ? 'A–C' : 'Ringe'}</th><th>${s.target?.type === 'zones' ? 'Anteil' : 'Zehntel'}</th></tr></thead><tbody>` +
+    Object.keys(g).map(k => { const su = sums(g[k]); if (s.target?.type === 'zones') { const z = g[k].map(x => zoneShow(x, s.target.zs)), h = z.filter(c => 'ABC'.includes(c)).length; return `<tr><td>${esc(k)}</td><td>${z.join(' ').replace(/-/g, '✕')}</td><td>${h}</td><td>${Math.round(h / z.length * 100)} %</td></tr>`; } return `<tr><td>${esc(k)}</td><td>${g[k].map(x => fmt(x.dec)).join(' ')}</td><td>${su.ring}</td><td>${fmt(su.dec)}</td></tr>`; }).join('') +
     `</tbody></table></div><div class="two"><button class="btn" data-csv="${esc(s.id)}">CSV dieses Trainings</button><button class="btn" data-del="${esc(s.id)}">Löschen</button></div></div>`;
 }
 $('hShooter').onchange = renderHist;
@@ -996,12 +1195,12 @@ $('sessList').addEventListener('click', e => {
   if (b.dataset.id) { openId = openId === b.dataset.id ? null : b.dataset.id; renderHist(); }
 });
 function csvOf(list) {
-  const head = 'training_id;schuetze;datum;uhrzeit;schuss;serie;scheibe;x_mm;y_mm;abstand_mm;ring;zehntel;manuell;selbes_loch';
+  const head = 'training_id;schuetze;datum;uhrzeit;schuss;serie;scheibe;x_mm;y_mm;abstand_mm;ring;zehntel;manuell;selbes_loch;zone';
   const pad = n => String(n).padStart(2, '0');
   const rows = [];
   for (const s of list) for (const x of s.shots) {
     const d = new Date(x.t || s.start);
-    rows.push([s.id, '"' + String(s.shooter).replace(/"/g, '""') + '"', `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`, `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`, x.n, x.s, x.c, x.x.toFixed(2), x.y.toFixed(2), Math.hypot(x.x, x.y).toFixed(2), x.ring, x.dec.toFixed(1), x.m ? 1 : 0, x.same || 0].join(';'));
+    rows.push([s.id, '"' + String(s.shooter).replace(/"/g, '""') + '"', `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`, `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`, x.n, x.s, x.c, x.x.toFixed(2), x.y.toFixed(2), Math.hypot(x.x, x.y).toFixed(2), x.ring, x.dec.toFixed(1), x.m ? 1 : 0, x.same || 0, s.target?.type === 'zones' ? zoneShow(x, s.target.zs) : ''].join(';'));
   }
   return '\ufeff' + head + '\n' + rows.join('\n') + '\n';
 }

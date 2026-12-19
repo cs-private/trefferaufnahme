@@ -621,6 +621,83 @@ const Core = (() => {
     return res;
   }
 
+  // ---------- Personenscheibe mit Zonen A/B/C/D ----------
+  // Maße in mm, Ursprung Mitte Zone B, y nach unten. Vermessen an der 14×14-Vorlage.
+  const ZT = {
+    A: { cx: 0, cy: -45.0, hw: 14.2, hh: 17.9, r: 3 },
+    B: { cx: 0, cy: 0, hw: 26.9, hh: 27.1, r: 1.5 },
+    C: { cx: 0, cy: 41.5, hw: 26.85, hh: 7.1, r: 0.8 },
+    D: { cx: 0, cy: 9.45, hw: 38.3, hh: 44.95, r: 6 },
+    rings: [[-27.3, -48.6], [27.3, -48.6]], ringR: [9.8, 4.5], cross: 3.6
+  };
+  function sdBox(u, v, z) {
+    const qx = Math.abs(u - z.cx) - (z.hw - z.r), qy = Math.abs(v - z.cy) - (z.hh - z.r);
+    return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - z.r;
+  }
+  // Abstand zur Zone in mm (negativ = innen)
+  function zoneDist(name, u, v) { return sdBox(u, v, ZT[name]); }
+  // Zone der Lochmitte bzw. mit Toleranz t (Lochrand berührt)
+  function zoneOf(u, v, t = 0) {
+    for (const z of ['A', 'B', 'C', 'D']) if (sdBox(u, v, ZT[z]) <= t) return z;
+    return '-';
+  }
+  // Punkte entlang der gedruckten Linien
+  function templatePoints(step = 1) {
+    const P = [];
+    const box = (z, skipTop) => {
+      const x0 = z.cx - z.hw, x1 = z.cx + z.hw, y0 = z.cy - z.hh, y1 = z.cy + z.hh;
+      for (let x = x0 + z.r; x <= x1 - z.r; x += step) { if (!skipTop || !skipTop(x)) P.push([x, y0]); P.push([x, y1]); }
+      for (let y = y0 + z.r; y <= y1 - z.r; y += step) { P.push([x0, y]); P.push([x1, y]); }
+    };
+    box(ZT.A); box(ZT.B); box(ZT.C); box(ZT.D, x => Math.abs(x) < ZT.A.hw);
+    for (const [cx, cy] of ZT.rings) for (const r of ZT.ringR) for (let a = 0; a < 6.283; a += step / r) P.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]);
+    for (let y = -ZT.B.hh; y <= ZT.B.hh; y += step) P.push([0, y]);
+    for (let x = -ZT.B.hw; x <= ZT.B.hw; x += step) { P.push([x, -ZT.cross]); P.push([x, ZT.cross]); }
+    return P;
+  }
+  // Schablone auf das entzerrte Bild legen: Drehung k (Viertel im Uhrzeigersinn), Lage tx/ty (mm), Maßstab s
+  function fitTemplate(img, ppm, card) {
+    const W = img.w, g = gray(img), vals = [];
+    for (let i = 0; i < g.length; i += 7) vals.push(g[i]);
+    vals.sort((a, b) => a - b);
+    const white = vals[Math.floor(vals.length * 0.8)] || 200;
+    const dk = new Float32Array(g.length);
+    for (let i = 0; i < g.length; i++) dk[i] = Math.max(0, Math.min(1, (white - g[i]) / (white * 0.6)));
+    // leicht verwischen, damit die Suche einen Fangbereich hat
+    const dkb = blur3(blur3(dk, W, img.h), W, img.h);
+    const coarse = templatePoints(2.5), fine = templatePoints(0.7);
+    const score = (pts, k, s, tx, ty, map) => {
+      let sum = 0, n = 0;
+      for (const [u, v] of pts) {
+        let a = u, b = v;
+        for (let i = 0; i < k; i++) { const t = a; a = -b; b = t; }
+        const x = Math.round((tx + s * a) * ppm), y = Math.round((ty + s * b) * ppm);
+        if (x < 0 || y < 0 || x >= W || y >= img.h) { n++; continue; }
+        sum += map[y * W + x]; n++;
+      }
+      return sum / n;
+    };
+    let best = { sc: -1 };
+    for (let k = 0; k < 4; k++) for (let s = 0.84; s <= 1.17; s += 0.03)
+      for (let ty = card / 2 - 18; ty <= card / 2 + 18; ty += 1.5) for (let tx = card / 2 - 18; tx <= card / 2 + 18; tx += 1.5) {
+        const sc = score(coarse, k, s, tx, ty, dkb);
+        if (sc > best.sc) best = { sc, k, s, tx, ty };
+      }
+    // Feinsuche
+    let b = { ...best, sc: score(fine, best.k, best.s, best.tx, best.ty, dk) };
+    for (const [ds, dd] of [[0.012, 0.6], [0.004, 0.2], [0.0015, 0.07]]) {
+      const c = { ...b };
+      for (let s = c.s - 3 * ds; s <= c.s + 3 * ds + 1e-9; s += ds) for (let ty = c.ty - 3 * dd; ty <= c.ty + 3 * dd + 1e-9; ty += dd) for (let tx = c.tx - 3 * dd; tx <= c.tx + 3 * dd + 1e-9; tx += dd) {
+        const sc = score(fine, c.k, s, tx, ty, dk);
+        if (sc > b.sc) b = { sc, k: c.k, s, tx, ty };
+      }
+    }
+    // zweitbeste Drehung zum Vergleich (Sicherheit)
+    let alt = 0;
+    for (let k = 0; k < 4; k++) if (k !== b.k) for (let s = 0.84; s <= 1.17; s += 0.06) for (let ty = card / 2 - 18; ty <= card / 2 + 18; ty += 3) for (let tx = card / 2 - 18; tx <= card / 2 + 18; tx += 3) alt = Math.max(alt, score(coarse, k, s, tx, ty, dkb));
+    return { k: b.k, s: +b.s.toFixed(4), tx: +b.tx.toFixed(2), ty: +b.ty.toFixed(2), score: +b.sc.toFixed(3), alt: +alt.toFixed(3), ok: b.sc > 0.25 && b.sc > 1.4 * alt };
+  }
+
   // Ecken im Uhrzeigersinn ab oben links ordnen (verhindert gespiegelte Einrichtung)
   function orderCorners(cs) {
     const cx = cs.reduce((a, p) => a + p[0], 0) / 4, cy = cs.reduce((a, p) => a + p[1], 0) / 4;
@@ -629,6 +706,6 @@ const Core = (() => {
     return o.slice(k).concat(o.slice(0, k));
   }
 
-  return { orientation, orderCorners, homography, apply, mul, warp, gray, normalize, align, refine, blurImg, detect, findCenter, fitRings, score, findCard, diskOffsets };
+  return { ZT, zoneDist, zoneOf, templatePoints, fitTemplate, orientation, orderCorners, homography, apply, mul, warp, gray, normalize, align, refine, blurImg, detect, findCenter, fitRings, score, findCard, diskOffsets };
 })();
 if (typeof module !== 'undefined') module.exports = Core;
