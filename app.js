@@ -34,13 +34,13 @@ function rescore() {
   for (const s of S.session.shots) Object.assign(s, Core.score(Math.hypot(s.x, s.y), t));
   Object.assign(S.session.target, { card: S.settings.card, r10: t.r10, w: t.w, black: S.settings.black, grey: S.settings.grey || 0, cal: t.cal, name: PRESETS[S.settings.preset]?.name || 'Eigene Maße' });
 }
-function addShots(list, manualHit) {
+function addShots(list, manualHit, sameHole) {
   pushUndo();
   const ss = S.session, len = S.settings.series, t = tgt();
   for (const p of list) {
     if (ss.shots.filter(s => s.s === ss.series).length >= len) ss.series++;
     const sc = Core.score(Math.hypot(p.x, p.y), t);
-    const shot = { id: uid(), n: ss.shots.length + 1, x: r2(p.x), y: r2(p.y), ring: sc.ring, dec: sc.dec, s: ss.series, c: S.card.n, t: Date.now(), m: manualHit ? 1 : 0 };
+    const shot = { id: uid(), n: ss.shots.length + 1, x: r2(p.x), y: r2(p.y), ring: sc.ring, dec: sc.dec, s: ss.series, c: S.card.n, t: Date.now(), m: manualHit ? 1 : 0, same: sameHole ? 1 : 0 };
     ss.shots.push(shot);
     S.card.holes.push({ id: shot.id, x: shot.x, y: shot.y });
   }
@@ -280,7 +280,7 @@ function render() {
   if (last) {
     $('lastDec').textContent = fmt(last.dec);
     $('lastRing').textContent = demo ? `Beispiel · ${last.ring}er` : `Schuss ${last.n} · ${last.ring}er`;
-    $('lastPos').textContent = `${clock(last.x, last.y)} Uhr · ${fmt(Math.hypot(last.x, last.y))} mm von der Mitte${last.m ? ' · manuell' : ''}`;
+    $('lastPos').textContent = `${clock(last.x, last.y)} Uhr · ${fmt(Math.hypot(last.x, last.y))} mm von der Mitte${last.same ? ' · selbes Loch' : last.m ? ' · manuell' : ''}`;
   } else {
     $('lastDec').textContent = '–'; $('lastRing').textContent = 'Noch kein Schuss';
     $('lastPos').textContent = S.calib ? 'Schießen, dann „Foto nach Schuss“' : 'Richte zuerst die Scheibe ein';
@@ -336,11 +336,13 @@ function renderShooters() {
 
 // ---------- Toast ----------
 let toastT = 0;
-function toast(msg, act, fn) {
+function toast(msg, act, fn, act2, fn2) {
   $('toastTxt').textContent = msg;
-  const b = $('toastAct');
+  const b = $('toastAct'), b2 = $('toastAct2');
   b.hidden = !act; b.textContent = act || '';
   b.onclick = () => { $('toast').hidden = true; fn?.(); };
+  b2.hidden = !act2; b2.textContent = act2 || '';
+  b2.onclick = () => { $('toast').hidden = true; fn2?.(); };
   $('toast').hidden = false;
   clearTimeout(toastT); toastT = setTimeout(() => { $('toast').hidden = true; }, act ? 7000 : 3500);
 }
@@ -527,10 +529,16 @@ function setupSource(el) {
   const pv = document.createElement('canvas'); pv.width = Math.round(iw * sc); pv.height = Math.round(ih * sc);
   pv.getContext('2d').drawImage(el, 0, 0, pv.width, pv.height);
   SU.prev = pv;
-  if (S.calib && S.calib.iw === iw && S.calib.ih === ih) SU.corners = S.calib.corners.map(p => p.slice());
-  else SU.corners = autoCorners() || [[iw * .3, ih * .2], [iw * .7, ih * .2], [iw * .7, ih * .8], [iw * .3, ih * .8]];
+  SU.rot = 0;
+  if (S.calib && S.calib.iw === iw && S.calib.ih === ih) {
+    SU.corners = Core.orderCorners(S.calib.corners);
+    for (let k = 0; k < 4; k++) if (rotCorners(SU.corners, k).every((p, i) => Math.hypot(p[0] - S.calib.corners[i][0], p[1] - S.calib.corners[i][1]) < 1)) SU.rot = k;
+  } else SU.corners = autoCorners() || [[iw * .3, ih * .2], [iw * .7, ih * .2], [iw * .7, ih * .8], [iw * .3, ih * .8]];
   suStep(2);
 }
+// Ecken um k Vierteldrehungen weiterreichen: dreht das entzerrte Bild jeweils um 90° im Uhrzeigersinn
+function rotCorners(cs, k) { let c = cs.map(p => p.slice()); for (let i = 0; i < ((k % 4) + 4) % 4; i++) c = [c[3], c[0], c[1], c[2]]; return c; }
+const finalCorners = () => rotCorners(SU.corners, SU.rot || 0);
 function autoCorners() {
   const f = 480 / Math.max(SU.iw, SU.ih), w = Math.round(SU.iw * f), h = Math.round(SU.ih * f);
   const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
@@ -539,7 +547,7 @@ function autoCorners() {
   if (!c) return null;
   const area = Math.abs((c[2][0] - c[0][0]) * (c[3][1] - c[1][1]) - (c[3][0] - c[1][0]) * (c[2][1] - c[0][1])) / 2;
   if (area < 0.03 * w * h) return null;
-  return c.map(([x, y]) => [x / f, y / f]);
+  return Core.orderCorners(c.map(([x, y]) => [x / f, y / f]));
 }
 $('suAuto').onclick = () => { const c = autoCorners(); if (c) { SU.corners = c; drawCorners(); } else toast('Keine helle Scheibe gefunden. Bitte Ecken von Hand setzen.'); };
 let cv2 = null;
@@ -586,7 +594,7 @@ $('cCv').addEventListener('pointermove', e => {
   SU.corners[d.i] = [Math.max(0, Math.min(SU.iw, d.c0[0] + (p[0] - d.p0[0]))), Math.max(0, Math.min(SU.ih, d.c0[1] + (p[1] - d.p0[1])))];
   drawCorners(); drawLoupe();
 });
-const cUp = () => { if (SU) SU.drag = null; $('loupe').hidden = true; drawCorners(); };
+const cUp = () => { if (SU) { if (SU.drag) SU.corners = Core.orderCorners(SU.corners); SU.drag = null; } $('loupe').hidden = true; drawCorners(); };
 $('cCv').addEventListener('pointerup', cUp); $('cCv').addEventListener('pointercancel', cUp);
 function drawLoupe() {
   const lp = $('loupe'), d = SU.drag; if (!d) return;
@@ -601,14 +609,19 @@ function drawLoupe() {
   ctx.strokeStyle = '#e8251a'; ctx.lineWidth = 1.5 * dpr; const m = lp.width / 2;
   ctx.beginPath(); ctx.moveTo(m - 18 * dpr, m); ctx.lineTo(m + 18 * dpr, m); ctx.moveTo(m, m - 18 * dpr); ctx.lineTo(m, m + 18 * dpr); ctx.stroke();
 }
-$('suNext').onclick = () => {
+function suWarp() {
   const W = Math.round(S.settings.card * PPM);
-  const { data, M } = prep(SU.el, SU.corners);
+  const { data, M } = prep(SU.el, finalCorners());
   SU.ref = Core.warp(data, M, W, W);
   SU.view = toCanvas(SU.ref);
   const fc = Core.findCenter(SU.ref, PPM);
   SU.center = fc.ok ? [fc.x / PPM, fc.y / PPM] : [S.settings.card / 2, S.settings.card / 2];
-  SU.r10 = S.settings.r10; SU.w = S.settings.w; SU.zoom = true;
+  return fc;
+}
+$('suRot').onclick = () => { SU.rot = ((SU.rot || 0) + 1) % 4; suWarp(); drawRings(); };
+$('suNext').onclick = () => {
+  const fc = suWarp();
+  SU.r10 = S.settings.r10; SU.w = S.settings.w; SU.zoom = false; $('suRZoom').setAttribute('aria-pressed', 'false');
   if (SU.mode === 'new' && fc.ok) fitRingsNow(false);
   $('ringNote').textContent = fc.mirror ? 'Mitte aus Spiegel und Ringlinien bestimmt.' : fc.ok ? 'Mitte aus den Ringlinien bestimmt.' : 'Mitte nicht sicher gefunden: Kreuz bitte von Hand in die Mitte ziehen.';
   suStep(3);
@@ -655,8 +668,21 @@ $('rCv').addEventListener('pointermove', e => {
 const rUp = () => { if (SU) SU.rdrag = null; };
 $('rCv').addEventListener('pointerup', rUp); $('rCv').addEventListener('pointercancel', rUp);
 $('suDone').onclick = () => {
-  const keep = SU.mode === 'realign';
-  S.calib = { corners: SU.corners.map(p => p.map(r2)), iw: SU.iw, ih: SU.ih, center: SU.center.map(v => r2(v)), live: !!SU.live };
+  const keep = SU.mode === 'realign', old = S.calib, fin = finalCorners();
+  if (keep && old && old.iw === SU.iw && old.ih === SU.ih) {
+    // gleicher Bildpunkt vorher und nachher: Treffer in die neue Ausrichtung umrechnen
+    const W = Math.round(S.settings.card * PPM), sq = [[0, 0], [W, 0], [W, W], [0, W]];
+    const Hold = Core.homography(sq, old.corners), Hnew = Core.homography(fin, sq);
+    const [ocx, ocy] = old.center, [ncx, ncy] = SU.center;
+    const move = p => {
+      const [ix, iy] = Core.apply(Hold, (ocx + p.x) * PPM, (ocy - p.y) * PPM), [u, v] = Core.apply(Hnew, ix, iy);
+      p.x = r2(u / PPM - ncx); p.y = r2(ncy - v / PPM);
+    };
+    const ids = new Set(S.card.holes.map(h => h.id));
+    S.card.holes.forEach(move);
+    S.session.shots.forEach(s => { const h = S.card.holes.find(h => h.id === s.id); if (h) { s.x = h.x; s.y = h.y; } else if (s.c === S.card.n && !ids.has(s.id)) move(s); });
+  }
+  S.calib = { corners: fin.map(p => p.map(r2)), iw: SU.iw, ih: SU.ih, center: SU.center.map(v => r2(v)), live: !!SU.live, rot: SU.rot || 0 };
   if (Math.abs(SU.r10 - S.settings.r10) > 0.01 || Math.abs(SU.w - S.settings.w) > 0.01) { S.settings.r10 = r2(SU.r10); S.settings.w = r2(SU.w); S.settings.preset = 'custom'; }
   if (!keep) { S.card = { n: S.card.n + 1, holes: [] }; }
   rescore();
@@ -801,9 +827,19 @@ function liveTick() {
     if (r.res.noisy) { L.pending = null; $('liveState').textContent = 'Live · Bewegung im Bild'; return; }
     if (!r.hits.length) {
       L.pending = null;
+      // Knall gehört, kein neues Loch, aber ein altes Loch hat sich verändert: Schuss durchs selbe Loch
+      const oc = r.res.oldChange?.[0], hole = oc && S.card.holes[oc.i];
+      if (L.shot > 0 && since > 900 && hole) {
+        L.shot = 0; accept(r); addShots([{ x: hole.x, y: hole.y }], false, true); beep();
+        const ref0 = S.session.shots.find(s => s.id === hole.id);
+        $('liveState').textContent = 'Live · selbes Loch';
+        toast(`Schuss durchs selbe Loch${ref0 ? ' wie Schuss ' + ref0.n : ''} gewertet.`, 'Rückgängig', doUndo);
+        return;
+      }
       if (L.shot > 0 && since > 2500) {
         L.shot = 0;
-        toast('Schuss gehört, aber kein neues Loch erkannt.', 'Manuell setzen', () => setManual(true));
+        const lastShot = S.session.shots.at(-1);
+        toast('Schuss gehört, aber kein neues Loch. Durchs selbe Loch?', lastShot ? `Wie Schuss ${lastShot.n}` : 'Setzen', lastShot ? () => addShots([{ x: lastShot.x, y: lastShot.y }], false, true) : () => setManual(true), lastShot ? 'Antippen' : null, () => setManual(true));
       }
       if (!L.shot) $('liveState').textContent = idle;
       if (!L.shot && now - L.last > 15000 && r.res.frac < 0.002) { setRef(r.cur, r.curB, false); L.last = now; }
@@ -941,12 +977,12 @@ $('sessList').addEventListener('click', e => {
   if (b.dataset.id) { openId = openId === b.dataset.id ? null : b.dataset.id; renderHist(); }
 });
 function csvOf(list) {
-  const head = 'training_id;schuetze;datum;uhrzeit;schuss;serie;scheibe;x_mm;y_mm;abstand_mm;ring;zehntel;manuell';
+  const head = 'training_id;schuetze;datum;uhrzeit;schuss;serie;scheibe;x_mm;y_mm;abstand_mm;ring;zehntel;manuell;selbes_loch';
   const pad = n => String(n).padStart(2, '0');
   const rows = [];
   for (const s of list) for (const x of s.shots) {
     const d = new Date(x.t || s.start);
-    rows.push([s.id, '"' + String(s.shooter).replace(/"/g, '""') + '"', `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`, `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`, x.n, x.s, x.c, x.x.toFixed(2), x.y.toFixed(2), Math.hypot(x.x, x.y).toFixed(2), x.ring, x.dec.toFixed(1), x.m ? 1 : 0].join(';'));
+    rows.push([s.id, '"' + String(s.shooter).replace(/"/g, '""') + '"', `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`, `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`, x.n, x.s, x.c, x.x.toFixed(2), x.y.toFixed(2), Math.hypot(x.x, x.y).toFixed(2), x.ring, x.dec.toFixed(1), x.m ? 1 : 0, x.same ? 1 : 0].join(';'));
   }
   return '\ufeff' + head + '\n' + rows.join('\n') + '\n';
 }

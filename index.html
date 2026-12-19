@@ -301,9 +301,9 @@ th{color:var(--mute);font-weight:500}
       <div class="two"><button class="btn" id="suAuto">Ecken automatisch</button><button class="btn pri" id="suNext">Weiter</button></div>
     </div>
     <div id="su3" hidden style="display:grid;gap:12px">
-      <p style="margin:0">Die roten Kreise müssen auf den Ringlinien liegen. Ziehen verschiebt die Mitte.</p>
+      <p style="margin:0">Die Scheibe muss <b>aufrecht</b> stehen (Zahlen waagerecht, Schrift unten lesbar), sonst „Drehen“. Die roten Kreise müssen auf den Ringlinien liegen, Ziehen verschiebt die Mitte.</p>
       <div class="cw"><canvas id="rCv"></canvas></div>
-      <div class="two"><button class="btn" id="suFit">Ringe erkennen</button><button class="btn" id="suRZoom" aria-pressed="true">Zoom</button></div>
+      <div class="two"><button class="btn" id="suRot">Drehen ↻</button><button class="btn" id="suFit">Ringe erkennen</button><button class="btn" id="suRZoom" aria-pressed="false">Zoom</button></div>
       <div class="row"><label for="suR10">Ø Zehnerring <span class="mute" id="suR10V"></span></label><input type="range" id="suR10" min="1" max="30" step="0.05"></div>
       <div class="row"><label for="suW">Ringbreite <span class="mute" id="suWV"></span></label><input type="range" id="suW" min="1.5" max="16" step="0.05"></div>
       <div class="note" id="ringNote"></div>
@@ -317,7 +317,7 @@ th{color:var(--mute);font-weight:500}
 .toast span{margin-right:auto}.toast .btn{min-height:38px;background:#1d2226;border-color:#3a4248;color:#f2f4f5}
 .busy{position:fixed;inset:0;z-index:40;background:rgba(0,0,0,.45);display:grid;place-items:center;color:#fff;font:600 18px/1.3 var(--head)}
 </style>
-<div class="toast" id="toast" hidden role="status"><span id="toastTxt"></span><button class="btn" id="toastAct" hidden></button></div>
+<div class="toast" id="toast" hidden role="status"><span id="toastTxt"></span><button class="btn" id="toastAct" hidden></button><button class="btn" id="toastAct2" hidden></button></div>
 <div class="busy" id="busy" hidden>Bild wird ausgewertet …</div>
 
 <script src="core.js"></script>

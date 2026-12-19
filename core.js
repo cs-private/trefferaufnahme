@@ -296,9 +296,10 @@ const Core = (() => {
       const i = y * W + x; tot++;
       if (D[i] >= thr) { mask[i] = 1; on++; }
     }
+    const raw = mask;
     mask = morph(morph(mask, W, H, true), W, H, false);
     const frac = on / tot;
-    const res = { hits: [], thr, frac, D, mask, noisy: frac > 0.03, rejected: 0 };
+    const res = { hits: [], thr, frac, D, mask, noisy: frac > 0.03, rejected: 0, oldChange: [] };
     if (res.noisy) return res;
 
     const fullA = Math.PI * geo.holeR * geo.holeR;
@@ -388,6 +389,16 @@ const Core = (() => {
       // ein Treffer genau auf einem alten Loch ist keiner (Licht, verschwundenes Loch)
       for (const h of hs) if (!olds.some(([ox, oy]) => Math.hypot(ox - h.px, oy - h.py) < 0.5 * geo.holeR)) res.hits.push({ px: h.px, py: h.py, score: h.best / A });
     }
+    // Veränderung direkt an alten Löchern (Schuss durchs selbe Loch, ausgefranster Rand)
+    const rr = geo.holeR * 1.6, rr2 = rr * rr;
+    olds.forEach(([ox, oy], i) => {
+      let n = 0;
+      for (let y = Math.max(0, Math.floor(oy - rr)); y <= Math.min(H - 1, Math.ceil(oy + rr)); y++)
+        for (let x = Math.max(0, Math.floor(ox - rr)); x <= Math.min(W - 1, Math.ceil(ox + rr)); x++)
+          if (raw[y * W + x] && (x + 0.5 - ox) ** 2 + (y + 0.5 - oy) ** 2 <= rr2) n++;
+      if (n >= 0.08 * fullA) res.oldChange.push({ i, n, frac: n / fullA });
+    });
+    res.oldChange.sort((a, b) => b.n - a.n);
     return res;
   }
 
@@ -581,6 +592,14 @@ const Core = (() => {
     return cs;
   }
 
-  return { homography, apply, mul, warp, gray, normalize, align, refine, blurImg, detect, findCenter, fitRings, score, findCard, diskOffsets };
+  // Ecken im Uhrzeigersinn ab oben links ordnen (verhindert gespiegelte Einrichtung)
+  function orderCorners(cs) {
+    const cx = cs.reduce((a, p) => a + p[0], 0) / 4, cy = cs.reduce((a, p) => a + p[1], 0) / 4;
+    const o = cs.map(p => p.slice()).sort((a, b) => Math.atan2(a[1] - cy, a[0] - cx) - Math.atan2(b[1] - cy, b[0] - cx));
+    let k = 0; o.forEach((p, i) => { if (p[0] + p[1] < o[k][0] + o[k][1]) k = i; });
+    return o.slice(k).concat(o.slice(0, k));
+  }
+
+  return { orderCorners, homography, apply, mul, warp, gray, normalize, align, refine, blurImg, detect, findCenter, fitRings, score, findCard, diskOffsets };
 })();
 if (typeof module !== 'undefined') module.exports = Core;
