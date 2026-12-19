@@ -40,7 +40,7 @@ function addShots(list, manualHit, sameHole) {
   for (const p of list) {
     if (ss.shots.filter(s => s.s === ss.series).length >= len) ss.series++;
     const sc = Core.score(Math.hypot(p.x, p.y), t);
-    const shot = { id: uid(), n: ss.shots.length + 1, x: r2(p.x), y: r2(p.y), ring: sc.ring, dec: sc.dec, s: ss.series, c: S.card.n, t: Date.now(), m: manualHit ? 1 : 0, same: sameHole ? 1 : 0 };
+    const shot = { id: uid(), n: ss.shots.length + 1, x: r2(p.x), y: r2(p.y), ring: sc.ring, dec: sc.dec, s: ss.series, c: S.card.n, t: Date.now(), m: manualHit ? 1 : 0, same: sameHole ? +sameHole : 0 };
     ss.shots.push(shot);
     S.card.holes.push({ id: shot.id, x: shot.x, y: shot.y });
   }
@@ -280,7 +280,7 @@ function render() {
   if (last) {
     $('lastDec').textContent = fmt(last.dec);
     $('lastRing').textContent = demo ? `Beispiel · ${last.ring}er` : `Schuss ${last.n} · ${last.ring}er`;
-    $('lastPos').textContent = `${clock(last.x, last.y)} Uhr · ${fmt(Math.hypot(last.x, last.y))} mm von der Mitte${last.same ? ' · selbes Loch' : last.m ? ' · manuell' : ''}`;
+    $('lastPos').textContent = `${clock(last.x, last.y)} Uhr · ${fmt(Math.hypot(last.x, last.y))} mm von der Mitte${last.same === 2 ? ' · selbes Loch, geschätzt' : last.same ? ' · selbes Loch' : last.m ? ' · manuell' : ''}`;
   } else {
     $('lastDec').textContent = '–'; $('lastRing').textContent = 'Noch kein Schuss';
     $('lastPos').textContent = S.calib ? 'Schießen, dann „Foto nach Schuss“' : 'Richte zuerst die Scheibe ein';
@@ -308,7 +308,7 @@ function render() {
   $('series').innerHTML = keys.map(k => {
     const g = groups[k], su = sums(g);
     return `<div class="ser"><h3><span>Serie ${k}${k === ss.series && !demo ? ' · läuft' : ''}</span><span>${su.ring} · ${fmt(su.dec)}</span></h3><div class="chips">` +
-      g.map(s => `<button class="chip${s.id === last.id ? ' last' : ''}" data-id="${esc(s.id)}" aria-pressed="${s.id === sel}">${fmt(s.dec)}<small>${s.n}</small></button>`).join('') + '</div></div>';
+      g.map(s => `<button class="chip${s.id === last.id ? ' last' : ''}" data-id="${esc(s.id)}" aria-pressed="${s.id === sel}">${fmt(s.dec)}<small>${s.n}${s.same === 2 ? ' ≈' : s.same ? ' =' : ''}</small></button>`).join('') + '</div></div>';
   }).join('') || '';
   $('bUndo').disabled = !undo.length;
   $('bNextSer').disabled = !cur.length || demo;
@@ -620,10 +620,14 @@ function suWarp() {
 }
 $('suRot').onclick = () => { SU.rot = ((SU.rot || 0) + 1) % 4; suWarp(); drawRings(); };
 $('suNext').onclick = () => {
-  const fc = suWarp();
+  let fc = suWarp();
+  // Lage automatisch: Ringzahlen waagerecht, Aufdruck unten
+  const o = Core.orientation(SU.ref, SU.center[0] * PPM, SU.center[1] * PPM, PPM);
+  SU.autoRot = !!o.k;
+  if (o.k) { SU.rot = ((SU.rot || 0) + o.k) % 4; fc = suWarp(); }
   SU.r10 = S.settings.r10; SU.w = S.settings.w; SU.zoom = false; $('suRZoom').setAttribute('aria-pressed', 'false');
   if (SU.mode === 'new' && fc.ok) fitRingsNow(false);
-  $('ringNote').textContent = fc.mirror ? 'Mitte aus Spiegel und Ringlinien bestimmt.' : fc.ok ? 'Mitte aus den Ringlinien bestimmt.' : 'Mitte nicht sicher gefunden: Kreuz bitte von Hand in die Mitte ziehen.';
+  $('ringNote').textContent = (SU.autoRot ? 'Scheibe automatisch aufgerichtet. ' : '') + (fc.mirror ? 'Mitte aus Spiegel und Ringlinien bestimmt.' : fc.ok ? 'Mitte aus den Ringlinien bestimmt.' : 'Mitte nicht sicher gefunden: Kreuz bitte von Hand in die Mitte ziehen.');
   suStep(3);
 };
 function fitRingsNow(show) {
@@ -725,7 +729,7 @@ async function micStart() {
     const s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }, video: false });
     L.audio ||= new (window.AudioContext || window.webkitAudioContext)();
     L.audio.resume?.();
-    const an = L.audio.createAnalyser(); an.fftSize = 512;
+    const an = L.audio.createAnalyser(); an.fftSize = 2048; // ~43 ms Puffer, länger als der Abfrageabstand: kein Knall fällt durch
     L.audio.createMediaStreamSource(s).connect(an);
     L.mic = { s, an, buf: new Float32Array(an.fftSize), base: 0.02, lastShot: 0, timer: setInterval(micPoll, 25) };
     return true;
@@ -810,6 +814,14 @@ function liveStop() {
   setTimeout(render, 0);
 }
 $('bLiveStop').onclick = () => { liveStop(); render(); };
+function pickSameHole() {
+  const holes = S.card.holes; if (!holes.length) return null;
+  const ser = S.session.shots.filter(s => s.s === S.session.series && s.c === S.card.n);
+  const pts = ser.length ? ser : S.session.shots.filter(s => s.c === S.card.n);
+  if (!pts.length) return holes.at(-1);
+  const m = mean(pts);
+  return holes.reduce((b, h) => Math.hypot(h.x - m.x, h.y - m.y) < Math.hypot(b.x - m.x, b.y - m.y) ? h : b);
+}
 function sameHits(a, b) { return a.length === b.length && a.every(p => b.some(q => Math.hypot(p.x - q.x, p.y - q.y) < 1.2)); }
 function liveTick() {
   const vd = $('lvMini');
@@ -837,9 +849,16 @@ function liveTick() {
         return;
       }
       if (L.shot > 0 && since > 2500) {
+        // Knall gehört, nichts verändert: sauber durch ein vorhandenes Loch. Ohne Rückfrage werten,
+        // geschätzt am Loch, das der Treffpunktlage der laufenden Serie am nächsten liegt.
         L.shot = 0;
-        const lastShot = S.session.shots.at(-1);
-        toast('Schuss gehört, aber kein neues Loch. Durchs selbe Loch?', lastShot ? `Wie Schuss ${lastShot.n}` : 'Setzen', lastShot ? () => addShots([{ x: lastShot.x, y: lastShot.y }], false, true) : () => setManual(true), lastShot ? 'Antippen' : null, () => setManual(true));
+        const hole = pickSameHole();
+        if (hole) {
+          addShots([{ x: hole.x, y: hole.y }], false, 2); beep();
+          const ref0 = S.session.shots.find(s => s.id === hole.id);
+          $('liveState').textContent = 'Live · selbes Loch';
+          toast(`Kein neues Loch: als Schuss durchs selbe Loch gewertet${ref0 ? ' (bei Schuss ' + ref0.n + ')' : ''}.`, 'Rückgängig', doUndo, 'Anderes Loch', () => { doUndo(); setManual(true); });
+        } else toast('Schuss gehört, aber kein Loch gefunden.', 'Setzen', () => setManual(true));
       }
       if (!L.shot) $('liveState').textContent = idle;
       if (!L.shot && now - L.last > 15000 && r.res.frac < 0.002) { setRef(r.cur, r.curB, false); L.last = now; }
@@ -982,7 +1001,7 @@ function csvOf(list) {
   const rows = [];
   for (const s of list) for (const x of s.shots) {
     const d = new Date(x.t || s.start);
-    rows.push([s.id, '"' + String(s.shooter).replace(/"/g, '""') + '"', `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`, `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`, x.n, x.s, x.c, x.x.toFixed(2), x.y.toFixed(2), Math.hypot(x.x, x.y).toFixed(2), x.ring, x.dec.toFixed(1), x.m ? 1 : 0, x.same ? 1 : 0].join(';'));
+    rows.push([s.id, '"' + String(s.shooter).replace(/"/g, '""') + '"', `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`, `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`, x.n, x.s, x.c, x.x.toFixed(2), x.y.toFixed(2), Math.hypot(x.x, x.y).toFixed(2), x.ring, x.dec.toFixed(1), x.m ? 1 : 0, x.same || 0].join(';'));
   }
   return '\ufeff' + head + '\n' + rows.join('\n') + '\n';
 }

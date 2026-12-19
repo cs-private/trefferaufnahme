@@ -592,6 +592,35 @@ const Core = (() => {
     return cs;
   }
 
+  // Lage der Scheibe: Ringzahlen sind höher als breit; Aufdruck und Halter sitzen unten.
+  // Liefert k = Anzahl Vierteldrehungen im Uhrzeigersinn bis aufrecht, oder null ohne klare Hinweise.
+  function orientation(img, cx, cy, ppm) {
+    const W = img.w, H = img.h, g = gray(img), vals = [];
+    for (let y = 0; y < H; y += 4) for (let x = 0; x < W; x += 4) vals.push(g[y * W + x]);
+    vals.sort((a, b) => a - b);
+    const white = vals[Math.floor(vals.length * 0.8)], thr = white * 0.55;
+    const edge = 3 * ppm, mask = new Uint8Array(W * H);
+    for (let y = edge; y < H - edge; y++) for (let x = edge; x < W - edge; x++) if (g[y * W + x] < thr) mask[y * W + x] = 1;
+    const { comps } = components(mask, W, H);
+    let tall = 0, wide = 0;
+    for (const c of comps) {
+      const bw = (c.x1 - c.x0 + 1) / ppm, bh = (c.y1 - c.y0 + 1) / ppm, big = Math.max(bw, bh), small = Math.min(bw, bh);
+      if (big < 1.8 || big > 7 || small < 0.35 || c.area / ((bw * bh) * ppm * ppm) > 0.85) continue;
+      if (bh >= 1.3 * bw) tall++; else if (bw >= 1.3 * bh) wide++;
+    }
+    const res = { tall, wide, k: null };
+    if (tall + wide < 6 || (wide < 2 * tall && tall < 2 * wide)) return res;
+    // Tinte in den Randstreifen (3 bis 14 mm vom Kartenrand)
+    const band = (x0, y0, x1, y1) => { let n = 0; for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) n += g[y * W + x] < thr; return n; };
+    const a0 = Math.round(3 * ppm), a1 = Math.round(14 * ppm);
+    const top = band(a1, a0, W - a1, a1), bottom = band(a1, H - a1, W - a1, H - a0);
+    const left = band(a0, a1, a1, H - a1), right = band(W - a1, a1, W - a0, H - a1);
+    res.bands = { top, bottom, left, right };
+    if (tall > wide) res.k = top > 1.3 * Math.max(1, bottom) ? 2 : 0;
+    else res.k = left > right ? 3 : 1;
+    return res;
+  }
+
   // Ecken im Uhrzeigersinn ab oben links ordnen (verhindert gespiegelte Einrichtung)
   function orderCorners(cs) {
     const cx = cs.reduce((a, p) => a + p[0], 0) / 4, cy = cs.reduce((a, p) => a + p[1], 0) / 4;
@@ -600,6 +629,6 @@ const Core = (() => {
     return o.slice(k).concat(o.slice(0, k));
   }
 
-  return { orderCorners, homography, apply, mul, warp, gray, normalize, align, refine, blurImg, detect, findCenter, fitRings, score, findCard, diskOffsets };
+  return { orientation, orderCorners, homography, apply, mul, warp, gray, normalize, align, refine, blurImg, detect, findCenter, fitRings, score, findCard, diskOffsets };
 })();
 if (typeof module !== 'undefined') module.exports = Core;
