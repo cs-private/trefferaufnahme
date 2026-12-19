@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Treffer">
+<meta name="theme-color" content="#0b0d0e">
+<title>Trefferaufnahme</title>
+<meta name="claude:search" content="Trefferaufnahme für Luftpistole: Die App vergleicht Fotos einer Zielscheibe vor und nach dem Schuss, erkennt neue Einschusslöcher und berechnet Ring- und Zehntelwertung. Man richtet die Scheibe über vier Ecken ein, schießt Serien, sieht Treffpunktlage und Streukreis und führt einen Trainingsverlauf mit mehreren Schützen und CSV-Export. Optik wie eine elektronische Trefferanzeige am Schießstand.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#e8ecef,#16191c);--panel:light-dark(#d5dbe0,#22272b);--card:light-dark(#fff,#1c2024);--ink:light-dark(#0b0d0e,#eef1f3);--mute:light-dark(#4b565e,#9ca8b0);--line:light-dark(#b4bec5,#384046);--red:#e8251a;--redink:light-dark(#c4190f,#ff6157);--head:"Inter Tight",Inter,system-ui,sans-serif}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,-apple-system,sans-serif;overflow-x:clip;-webkit-text-size-adjust:100%}
+h1,h2,h3{font-family:var(--head);font-weight:600;line-height:1.1;margin:0}
+button,select,input{font:inherit;color:inherit}
+.btn{min-height:44px;padding:10px 16px;border-radius:10px;border:1px solid var(--line);background:var(--card);font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:8px;text-align:center}
+.btn.pri{background:var(--red);border-color:var(--red);color:#fff}.btn.dark{background:var(--ink);border-color:var(--ink);color:var(--bg)}
+.btn:disabled{opacity:.45;cursor:default}.btn[aria-pressed=true]{outline:2px solid var(--red);outline-offset:1px}
+:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+select,input[type=text],input[type=number]{min-height:44px;font-size:16px;border:1px solid var(--line);border-radius:10px;background:var(--card);padding:8px 10px}
+[hidden]{display:none!important}
+.mute{color:var(--mute)}.vh{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+.wrap{max-width:1240px;margin:0 auto;padding:0 16px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.top{display:flex;align-items:center;gap:10px;padding:8px 16px;background:#0b0d0e;color:#f2f4f5;flex-wrap:wrap}
+.brand{font:700 18px/1 var(--head);display:flex;align-items:center;gap:10px;margin-right:auto}
+.brand i{width:22px;height:22px;border-radius:50%;background:radial-gradient(circle,#e8251a 0 22%,#0b0d0e 23% 40%,#f2f4f5 41% 47%,#0b0d0e 48% 64%,#f2f4f5 65%)}
+.top select{background:#1d2226;border-color:#3a4248;color:#f2f4f5;max-width:40vw;min-height:40px}
+.tabs{display:flex;gap:4px;background:var(--panel);padding:6px;border-bottom:1px solid var(--line)}
+.tabs button{flex:1;min-height:40px;border:0;border-radius:8px;background:transparent;font-weight:600;cursor:pointer}
+.tabs button[aria-selected=true]{background:var(--card);box-shadow:0 1px 0 var(--line)}
+</style>
+<claude-header class="top">
+  <span class="brand"><i></i>Trefferaufnahme</span>
+  <label class="vh" for="shooter">Schütze</label>
+  <select id="shooter"></select>
+</claude-header>
+<nav class="tabs" role="tablist">
+  <button role="tab" data-v="train" aria-selected="true">Training</button>
+  <button role="tab" data-v="hist" aria-selected="false">Verlauf</button>
+  <button role="tab" data-v="set" aria-selected="false">Einstellungen</button>
+</nav>
+
+<style>
+.train{display:grid;gap:16px;grid-template-columns:minmax(0,1fr);padding:16px 0 120px}
+@media(min-width:860px){.train{grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);align-items:start}.stage{position:sticky;top:12px}}
+.stage{background:var(--panel);border-radius:14px;padding:10px}
+.tw{position:relative;aspect-ratio:1;border-radius:8px;overflow:hidden;background:#0b0d0e}
+#tgt{width:100%;height:100%;display:block;touch-action:none}
+.empty{background:var(--card);border-radius:12px;padding:14px;display:grid;gap:10px;margin-top:10px}
+.empty[hidden]{display:none}.tag{position:absolute;top:10px;left:10px;font-size:13px;font-weight:600;background:rgba(11,13,14,.75);color:#fff;border-radius:6px;padding:2px 8px}
+.empty ol{margin:0;padding-left:20px;font-size:15px}
+.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px}
+.seg{display:inline-flex;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:3px}
+.seg button{min-height:38px;padding:4px 12px;border:0;border-radius:8px;background:transparent;font-weight:600;font-size:14px;cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.selbar{display:flex;gap:8px;align-items:center;background:var(--card);border-radius:10px;padding:6px 6px 6px 12px;margin-top:10px}
+.selbar span{margin-right:auto;font-weight:600}
+.info{font-size:13px;margin:8px 2px 0}
+.live{display:flex;align-items:center;gap:10px;margin-top:10px;background:var(--card);border-radius:10px;padding:6px}
+.live video{width:72px;height:48px;object-fit:cover;border-radius:6px;background:#000}
+.lvl{width:44px;height:8px;background:var(--panel);border-radius:4px;overflow:hidden}.lvl i{display:block;height:100%;width:0;background:var(--red)}
+.pill{font-size:13px;font-weight:600;padding:3px 9px;border-radius:99px;background:var(--ink);color:var(--bg)}
+</style>
+<main class="wrap">
+<section id="v-train" class="train">
+  <div class="stage">
+    <div class="tw">
+      <canvas id="tgt" aria-label="Zielscheibe mit Treffern"></canvas>
+      <span class="tag" id="demoTag" hidden>Beispielserie</span>
+    </div>
+      <div id="empty" class="empty" hidden>
+        <h2 style="font-size:22px">Scheibe einrichten</h2>
+        <ol>
+          <li>Handy aufs Stativ, Zoom 4× bis 8×, Scheibe groß im Bild.</li>
+          <li>Leere Scheibe fotografieren und die vier Ecken setzen.</li>
+          <li>Nach jedem Schuss ein Foto aus derselben Position.</li>
+        </ol>
+        <button class="btn pri" id="bSetup0">Scheibe einrichten</button>
+      </div>
+    <div class="bar" id="viewBar">
+      <div class="seg" id="viewSeg" role="group" aria-label="Ansicht">
+        <button data-k="graph" aria-pressed="true">Grafik</button><button data-k="photo" aria-pressed="false">Foto</button><button data-k="diff" aria-pressed="false">Differenz</button>
+      </div>
+      <button class="btn" id="bZoom" aria-pressed="false" style="min-height:40px;padding:6px 12px">Zoom</button>
+    </div>
+    <div class="selbar" id="selbar" hidden><span id="selTxt"></span><button class="btn" id="bDel" style="min-height:38px">Löschen</button><button class="btn" id="bDesel" style="min-height:38px">Fertig</button></div>
+    <div class="live" id="liveBar" hidden><video id="lvMini" playsinline muted></video><span class="pill" id="liveState">Live</span><span class="lvl" id="micBox" hidden title="Mikrofonpegel"><i id="micLvl"></i></span><button class="btn" id="bLiveStop" style="margin-left:auto;min-height:38px">Stopp</button></div>
+    <p class="info mute" id="info"></p>
+  </div>
+
+<style>
+.side{display:grid;gap:14px;align-content:start}
+.readout{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 16px;align-items:center;background:#0b0d0e;color:#f2f4f5;border-radius:14px;padding:14px 18px}
+.big{font:700 clamp(56px,16vw,88px)/.9 var(--head);font-variant-numeric:tabular-nums;color:#ff3b2f}
+.rr{font:600 22px/1.15 var(--head)}.rp{color:#aab4bb;font-size:15px}
+.acts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.acts .pri{grid-column:1/-1;min-height:56px;font-size:18px}
+.figs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.fig{background:var(--card);border-radius:12px;padding:10px 12px}
+.fig b{display:block;font:600 24px/1.1 var(--head);font-variant-numeric:tabular-nums}
+.fig small{color:var(--mute);font-size:13px}
+@media(max-width:420px){.figs{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.mpi{background:var(--card);border-radius:12px;padding:12px;display:flex;gap:14px;align-items:center}
+.mpi svg{flex:none}
+.series{display:grid;gap:8px}
+.ser{background:var(--card);border-radius:12px;padding:10px 12px}
+.ser h3{font-size:15px;display:flex;gap:8px;justify-content:space-between;margin-bottom:6px}
+.chips{display:flex;flex-wrap:wrap;gap:5px}
+.chip{min-width:44px;min-height:36px;padding:4px 6px;border-radius:8px;border:1px solid var(--line);background:transparent;font:600 15px/1.1 var(--head);font-variant-numeric:tabular-nums;cursor:pointer;display:grid;place-items:center}
+.chip small{font:500 10px/1 Inter,sans-serif;color:var(--mute)}
+.chip.last{background:var(--red);border-color:var(--red);color:#fff}.chip.last small{color:#ffd9d6}
+.chip[aria-pressed=true]{outline:2px solid var(--ink)}
+.acts2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.sm{display:none}
+@media(max-width:859px){
+.acts{position:fixed;left:0;right:0;bottom:0;z-index:15;background:var(--bg);border-top:1px solid var(--line);padding:8px 12px calc(8px + env(safe-area-inset-bottom));grid-template-columns:minmax(0,1.7fr) repeat(3,minmax(0,1fr));gap:6px}
+.acts .pri{grid-column:auto;min-height:52px;font-size:16px}.acts .btn{padding:6px 4px;font-size:14px;min-height:52px}
+#bLive{display:none}.acts .lg{display:none}.acts .sm{display:inline}}
+</style>
+  <div class="side">
+    <div class="readout" aria-live="polite">
+      <div class="big" id="lastDec">–</div>
+      <div><div class="rr" id="lastRing">Noch kein Schuss</div><div class="rp" id="lastPos">Richte zuerst die Scheibe ein</div></div>
+    </div>
+    <div class="acts" id="acts">
+      <button class="btn pri" id="bShot">Foto nach Schuss</button>
+      <button class="btn" id="bPick"><span class="lg">Fotos wählen</span><span class="sm">Fotos</span></button>
+      <button class="btn" id="bManual" aria-pressed="false"></button>
+      <button class="btn" id="bUndo"><span class="lg">Rückgängig</span><span class="sm">Zurück</span></button>
+      <button class="btn" id="bLive" hidden>Live-Kamera</button>
+    </div>
+    <input type="file" accept="image/*" capture="environment" id="inShot" class="vh" tabindex="-1">
+    <input type="file" accept="image/*" multiple id="inShots" class="vh" tabindex="-1">
+    <div class="figs">
+      <div class="fig"><b id="fSum">0</b><small>Ringe</small></div>
+      <div class="fig"><b id="fDec">0,0</b><small>Zehntel</small></div>
+      <div class="fig"><b id="fAvg">–</b><small>Ø Schuss</small></div>
+      <div class="fig"><b id="fN">0</b><small>Schüsse</small></div>
+    </div>
+    <div class="mpi">
+      <svg id="mpiSvg" width="64" height="64" viewBox="-32 -32 64 64" aria-hidden="true"></svg>
+      <div><b id="mpiTxt">Treffpunktlage</b><div class="mute" id="mpiSub" style="font-size:14px">Ab zwei Schüssen der laufenden Serie</div></div>
+    </div>
+    <div class="series" id="series"></div>
+    <div class="acts2">
+      <button class="btn" id="bNextSer">Serie abschließen</button>
+      <button class="btn dark" id="bSave">Training speichern</button>
+      <button class="btn" id="bNewCard">Neue Scheibe</button>
+      <button class="btn" id="bRealign">Neu ausrichten</button>
+    </div>
+  </div>
+</section>
+
+<style>
+.hist{padding:16px 0 120px;display:grid;gap:14px}
+.hhead{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.hhead h2{font-size:28px;margin-right:auto}
+.agg{display:grid;gap:14px;grid-template-columns:minmax(0,1fr)}
+@media(min-width:760px){.agg{grid-template-columns:minmax(0,340px) minmax(0,1fr)}}
+.agg canvas{width:100%;aspect-ratio:1;border-radius:12px;background:#0b0d0e;display:block}
+.trend{background:var(--card);border-radius:12px;padding:12px;display:grid;gap:6px;align-content:start}
+.trow{display:grid;grid-template-columns:5.5em minmax(0,1fr) 3.2em;gap:8px;align-items:center;font-size:14px}
+.trow i{display:block;height:12px;border-radius:3px;background:var(--red)}
+.trow em{font-style:normal;text-align:right;font-variant-numeric:tabular-nums;font-weight:600}
+.sess{background:var(--card);border-radius:12px}
+.sess>button{width:100%;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;text-align:left;padding:12px 14px;border:0;background:transparent;cursor:pointer;min-height:56px}
+.sess>button b{font:600 17px/1.2 var(--head)}.sess .sc{font:600 20px/1.1 var(--head);text-align:right;grid-row:1/3;grid-column:2;align-self:center;font-variant-numeric:tabular-nums}
+.sdet{padding:0 14px 14px;display:grid;gap:10px}
+.sdet canvas{width:min(100%,320px);aspect-ratio:1;border-radius:10px;background:#0b0d0e}
+table{border-collapse:collapse;width:100%;font-size:14px;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:5px 6px;border-bottom:1px solid var(--line)}
+th{color:var(--mute);font-weight:500}
+.scroll{overflow-x:auto}
+</style>
+<section id="v-hist" class="hist" hidden>
+  <div class="hhead">
+    <h2>Verlauf</h2>
+    <label class="vh" for="hShooter">Schütze filtern</label>
+    <select id="hShooter"></select>
+    <button class="btn" id="bCsvAll">CSV exportieren</button>
+  </div>
+  <p class="mute" id="hNote" style="margin:0;font-size:14px"></p>
+  <div class="agg">
+    <canvas id="aggCv" aria-label="Streubild der letzten Trainings"></canvas>
+    <div class="trend" id="trend"></div>
+  </div>
+  <div id="sessList" style="display:grid;gap:8px"></div>
+</section>
+
+<style>
+.set{padding:16px 0 120px;display:grid;gap:14px;max-width:760px}
+.set h2{font-size:28px}
+.box{background:var(--card);border-radius:12px;padding:14px;display:grid;gap:12px}
+.box h3{font-size:18px}
+.row{display:grid;grid-template-columns:minmax(0,1fr) 9em;gap:10px;align-items:center}
+.row label{font-weight:500}
+.row input[type=range]{width:100%}
+.names{display:flex;flex-wrap:wrap;gap:6px}
+.names span{display:inline-flex;align-items:center;gap:4px;background:var(--panel);border-radius:99px;padding:2px 4px 2px 12px}
+.names button{border:0;background:transparent;min-width:36px;min-height:36px;cursor:pointer;font-size:18px}
+.tips{margin:0;padding-left:20px;display:grid;gap:6px}
+</style>
+<section id="v-set" class="set" hidden>
+  <h2>Einstellungen</h2>
+  <div class="box">
+    <h3>Scheibe</h3>
+    <div class="row"><label for="stPreset">Scheibentyp</label><select id="stPreset"></select></div>
+    <div class="row"><label for="stCard">Kartengröße (mm)</label><input type="number" id="stCard" step="1" min="60" max="400"></div>
+    <div class="row"><label for="stR10">Ø Zehnerring (mm)</label><input type="number" id="stR10" step="0.1" min="1" max="40"></div>
+    <div class="row"><label for="stW">Ringbreite (mm)</label><input type="number" id="stW" step="0.05" min="1" max="30"></div>
+    <div class="row"><label for="stBlack">Spiegel bis Ring</label><input type="number" id="stBlack" step="1" min="1" max="10"></div>
+    <div class="row"><label for="stCal">Kaliber (mm)</label><input type="number" id="stCal" step="0.05" min="3" max="10"></div>
+    <p class="mute" style="margin:0;font-size:14px">Gewertet wird nach Berührung: Der Lochrand zählt, sobald er die Ringlinie berührt. Ringmaße prüfst du beim Einrichten an der eingeblendeten Ringlage.</p>
+  </div>
+  <div class="box">
+    <h3>Training</h3>
+    <div class="row"><label for="stSeries">Schüsse pro Serie</label><select id="stSeries"><option>5</option><option>10</option><option>20</option></select></div>
+  </div>
+  <div class="box">
+    <h3>Erkennung</h3>
+    <div class="row"><label for="stSens">Empfindlichkeit <span class="mute" id="stSensV"></span></label><input type="range" id="stSens" min="1" max="10" step="1"></div>
+    <div class="row"><label for="stMin">Mindestkontrast <span class="mute" id="stMinV"></span></label><input type="range" id="stMin" min="10" max="45" step="1"></div>
+    <p class="mute" style="margin:0;font-size:14px">Fehltreffer: Empfindlichkeit senken. Löcher werden übersehen: erhöhen. Die Ansicht „Differenz“ zeigt, was die Erkennung sieht.</p>
+  </div>
+  <div class="box">
+    <h3>Schützen</h3>
+    <div class="names" id="names"></div>
+    <div style="display:flex;gap:8px"><label class="vh" for="newName">Name</label><input type="text" id="newName" placeholder="Name" style="flex:1"><button class="btn" id="bAddName">Hinzufügen</button></div>
+  </div>
+  <div class="box">
+    <h3>Gute Fotos</h3>
+    <ul class="tips">
+      <li>Farbige Pappe hinter die Scheibe (Rot oder Orange): Dann sind Löcher im weißen und im schwarzen Bereich sichtbar.</li>
+      <li>Gleichmäßiges Licht von vorn, kein Blitz, keine wandernden Schatten.</li>
+      <li>Zoom 4× bis 8×. Unter 2 Pixel pro Millimeter wird die Erkennung unzuverlässig, die App zeigt den Wert beim Einrichten.</li>
+      <li>Auslösen ohne das Handy zu berühren: Selbstauslöser, Lautstärketaste am Kopfhörer oder Apple Watch. Kleine Verschiebungen gleicht die App aus.</li>
+      <li>Kamera bewegt oder Scheibe verrutscht: „Neu ausrichten“ behält alle Treffer der Scheibe.</li>
+    </ul>
+  </div>
+  <div class="box">
+    <h3>Live-Kamera</h3>
+    <p style="margin:0" id="liveNote"></p>
+    <div id="liveSet" hidden style="display:grid;gap:12px">
+      <div class="row"><label for="stMic">Schuss per Mikrofon erkennen</label><input type="checkbox" id="stMic" style="width:28px;height:28px;justify-self:end"></div>
+      <div class="row"><label for="stMicThr">Lautstärke-Schwelle <span class="mute" id="stMicV"></span></label><input type="range" id="stMicThr" min="0.05" max="0.9" step="0.05"></div>
+      <p class="mute" style="margin:0;font-size:14px">Der rote Balken neben „Live“ zeigt den Pegel. Löst er schon bei Gesprächen aus, Schwelle erhöhen. Bemerkt er den Schuss nicht, senken.</p>
+    </div>
+  </div>
+</section>
+</main>
+
+<style>
+.sheet{position:fixed;inset:0;z-index:20;background:var(--bg);overflow:auto;display:flex;flex-direction:column}
+.sheet>header{display:flex;align-items:center;gap:10px;padding:10px 16px;background:#0b0d0e;color:#f2f4f5;position:sticky;top:0;z-index:2}
+.sheet>header b{font:600 19px/1.1 var(--head);margin-right:auto}
+.sheet>header .btn{min-height:40px;background:#1d2226;border-color:#3a4248;color:#f2f4f5}
+.sbody{width:100%;max-width:900px;margin:0 auto;padding:16px;display:grid;gap:12px}
+.steps{display:flex;gap:6px;font-size:14px;font-weight:600}
+.steps span{flex:1;padding:6px 8px;border-radius:8px;background:var(--panel);color:var(--mute)}
+.steps span.on{background:var(--ink);color:var(--bg)}
+.cw{position:relative;justify-self:center;max-width:100%}
+.cw canvas{display:block;touch-action:none;border-radius:8px;max-width:100%}
+#loupe{position:absolute;top:8px;left:8px;width:128px;height:128px;border-radius:50%;border:3px solid #fff;box-shadow:0 2px 12px rgba(0,0,0,.5);pointer-events:none;background:#000}
+.two{display:flex;gap:8px;flex-wrap:wrap}.two .btn{flex:1}
+#lvBig{width:100%;max-height:60vh;background:#000;border-radius:8px;object-fit:contain}
+.note{background:var(--card);border-radius:10px;padding:10px 12px;font-size:15px}
+.note.warn{border-left:4px solid var(--red)}
+</style>
+<div class="sheet" id="setup" hidden role="dialog" aria-modal="true" aria-labelledby="suTitle">
+  <header><b id="suTitle">Scheibe einrichten</b><button class="btn" id="suClose">Abbrechen</button></header>
+  <div class="sbody">
+    <div class="steps"><span id="sp1">1 Foto</span><span id="sp2">2 Ecken</span><span id="sp3">3 Ringe</span></div>
+    <div id="su1" style="display:grid;gap:12px">
+      <p style="margin:0" id="su1Txt">Fotografiere die Scheibe vom Stativ aus, bevor geschossen wird. Alle weiteren Fotos müssen aus derselben Position kommen.</p>
+      <div class="two"><button class="btn pri" id="suCam">Foto aufnehmen</button><button class="btn" id="suPick">Foto wählen</button><button class="btn" id="suLive" hidden>Live-Kamera</button></div>
+      <input type="file" accept="image/*" capture="environment" id="inRefCam" class="vh" tabindex="-1">
+      <input type="file" accept="image/*" id="inRef" class="vh" tabindex="-1">
+      <div id="suLiveBox" hidden style="display:grid;gap:10px">
+        <video id="lvBig" playsinline muted autoplay></video>
+        <div class="row" style="grid-template-columns:minmax(0,1fr) minmax(0,1fr)"><select id="lvCam" aria-label="Kamera"></select><input type="range" id="lvZoom" aria-label="Zoom" hidden></div>
+        <button class="btn pri" id="lvGrab">Bild übernehmen</button>
+      </div>
+    </div>
+    <div id="su2" hidden style="display:grid;gap:12px">
+      <div class="row"><label for="suPreset">Scheibentyp</label><select id="suPreset"></select></div>
+      <p style="margin:0">Ziehe die vier Punkte auf die Ecken der Scheibe. Die Lupe hilft beim genauen Setzen.</p>
+      <div class="cw" id="cWrap"><canvas id="cCv"></canvas><canvas id="loupe" hidden></canvas></div>
+      <div class="note" id="resNote"></div>
+      <div class="two"><button class="btn" id="suAuto">Ecken automatisch</button><button class="btn pri" id="suNext">Weiter</button></div>
+    </div>
+    <div id="su3" hidden style="display:grid;gap:12px">
+      <p style="margin:0">Die roten Kreise müssen auf den Ringlinien liegen. Ziehen verschiebt die Mitte.</p>
+      <div class="cw"><canvas id="rCv"></canvas></div>
+      <div class="two"><button class="btn" id="suFit">Ringe erkennen</button><button class="btn" id="suRZoom" aria-pressed="true">Zoom</button></div>
+      <div class="row"><label for="suR10">Ø Zehnerring <span class="mute" id="suR10V"></span></label><input type="range" id="suR10" min="1" max="30" step="0.05"></div>
+      <div class="row"><label for="suW">Ringbreite <span class="mute" id="suWV"></span></label><input type="range" id="suW" min="1.5" max="16" step="0.05"></div>
+      <div class="note" id="ringNote"></div>
+      <button class="btn pri" id="suDone">Fertig</button>
+    </div>
+  </div>
+</div>
+
+<style>
+.toast{position:fixed;left:50%;top:12px;transform:translateX(-50%);z-index:30;width:min(560px,calc(100% - 24px));background:#0b0d0e;color:#f2f4f5;border-radius:12px;padding:10px 10px 10px 16px;display:flex;gap:10px;align-items:center;box-shadow:0 6px 24px rgba(0,0,0,.35)}
+.toast span{margin-right:auto}.toast .btn{min-height:38px;background:#1d2226;border-color:#3a4248;color:#f2f4f5}
+.busy{position:fixed;inset:0;z-index:40;background:rgba(0,0,0,.45);display:grid;place-items:center;color:#fff;font:600 18px/1.3 var(--head)}
+</style>
+<div class="toast" id="toast" hidden role="status"><span id="toastTxt"></span><button class="btn" id="toastAct" hidden></button></div>
+<div class="busy" id="busy" hidden>Bild wird ausgewertet …</div>
+
+<script src="core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
