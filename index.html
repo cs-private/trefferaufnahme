@@ -157,7 +157,7 @@ select,input[type=text],input[type=number]{min-height:44px;font-size:16px;border
 .drill .row{grid-template-columns:minmax(0,1fr) 7.5em}
 </style>
     <div class="drill" id="drill" hidden>
-      <h3><span>Übung P8 · Personenscheibe</span><span class="mute" id="drillCnt" style="font:500 14px Inter,sans-serif"></span></h3>
+      <h3><span id="drillTitle">Übung P8</span><span class="mute" id="drillCnt" style="font:500 14px Inter,sans-serif"></span></h3>
       <div class="dstate" id="drillState" aria-live="assertive">Bereit</div>
       <div class="drun" id="drillRuns"></div>
       <div class="dsum" id="drillSum"></div>
@@ -169,11 +169,13 @@ select,input[type=text],input[type=number]{min-height:44px;font-size:16px;border
           <div class="row"><label for="dP">„Schießt noch“ in % der Durchgänge</label><input type="number" id="dP" min="0" max="100" step="10"></div>
           <div class="row"><label for="dRuns">Durchgänge je Prüfung</label><input type="number" id="dRuns" min="1" max="10" step="1"></div>
           <div class="row"><label for="dPass">Treffer zum Bestehen</label><input type="number" id="dPass" min="1" max="30" step="1"></div>
+          <div class="row" id="dRBRow"><label for="dRB">Ringscheibe: Bravo ab Ring</label><input type="number" id="dRB" min="1" max="10" step="1"></div>
+          <div class="row" id="dRARow"><label for="dRA">Ringscheibe: Alpha ab Ring</label><input type="number" id="dRA" min="1" max="10" step="1"></div>
           <div class="row"><label for="dGrade">Wertung</label><select id="dGrade"><option value="strict">Streng</option><option value="touch">Berührung</option><option value="kulanz">Kulanz</option></select></div>
           <div class="row"><label for="dDistH">Deine Entfernung (m)</label><input type="number" id="dDistH" min="1" max="25" step="0.1"></div>
           <div class="row"><label for="dDistU">Simulierte Entfernung (m)</label><input type="number" id="dDistU" min="1" max="50" step="1"></div>
           <div class="row"><label for="dVoice">Kommandos ansagen</label><input type="checkbox" id="dVoice" style="width:28px;height:28px;justify-self:end"></div>
-          <p class="mute" style="margin:0;font-size:14px">Ablauf: Nach „Feuer“ zwei Schuss auf Bravo. Kommt „Schießt noch“ (zwei kurze Töne), ein Schuss auf Alpha. Zeiten sind Platzhalter, bis du die echten Werte hast. Streng: verkleinertes 9-mm-Geschoss berührt die Zone. Berührung: dein Loch berührt sie. Kulanz: bis 2 mm daneben.</p>
+          <p class="mute" style="margin:0;font-size:14px">Ablauf: Nach „Feuer“ zwei Schuss auf Bravo. Kommt „Schießt noch“ (zwei kurze Töne), ein Schuss auf Alpha. Zeiten sind Platzhalter, bis du die echten Werte hast. Auf der Ringscheibe gilt Bravo ab Ring 6 und Alpha ab Ring 8, das entspricht etwa der Fläche der Zonen B und A. Streng: verkleinertes 9-mm-Geschoss berührt die Zone. Berührung: dein Loch berührt sie. Kulanz: bis 2 mm daneben.</p>
         </div>
       </details>
     </div>

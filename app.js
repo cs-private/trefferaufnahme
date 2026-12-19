@@ -13,7 +13,7 @@ const PRESETS = {
   person: { name: 'Personenscheibe A–D (14 × 14 cm)', card: 140, type: 'zones' },
   custom: { name: 'Eigene Maße' }
 };
-const DEF = { settings: { preset: 'lp14', card: 140, r10: 6.4, w: 6.4, black: 8, grey: 7, cal: 4.5, series: 10, sens: 6, minThr: 22, mic: true, micThr: 0.3, type: 'rings', grade: 'touch', distH: 4, distU: 15, dT1: 8, dT2: 4, pNoch: 100, runs: 3, passHits: 6, voice: false }, calib: null, card: { n: 1, holes: [] }, session: null, shooters: ['Schütze 1'], shooter: 'Schütze 1', rEff: null, view: 'graph', zoom: true };
+const DEF = { settings: { preset: 'lp14', card: 140, r10: 6.4, w: 6.4, black: 8, grey: 7, cal: 4.5, series: 10, sens: 6, minThr: 22, mic: true, micThr: 0.3, type: 'rings', grade: 'touch', distH: 4, distU: 15, dT1: 8, dT2: 4, pNoch: 100, runs: 3, passHits: 6, voice: false, ringB: 6, ringA: 8 }, calib: null, card: { n: 1, holes: [] }, session: null, shooters: ['Schütze 1'], shooter: 'Schütze 1', rEff: null, view: 'graph', zoom: true };
 const LS = {
   get(k, d) { try { const v = localStorage.getItem('tt.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
   set(k, v) { try { localStorage.setItem('tt.' + k, JSON.stringify(v)); } catch {} }
@@ -377,7 +377,7 @@ function render() {
   const sh = ss.shots.find(s => s.id === sel);
   $('selbar').hidden = !sh;
   if (sh) $('selTxt').textContent = Z ? `Schuss ${sh.n} · ${ZN[zoneShow(sh, zs)]}` : `Schuss ${sh.n} · ${fmt(sh.dec)} (${sh.ring}er)`;
-  $('drill').hidden = !(isZones() && canLive && S.calib);
+  $('drill').hidden = !(canLive && S.calib);
   renderDrill();
   if (manual) $('info').textContent = 'Tippe auf die Scheibe, um einen Treffer zu setzen.';
   renderShooters();
@@ -977,7 +977,7 @@ function drillFinish() {
   for (let i = 0; i < 2; i++) rows.push(p1[i] ? { need: 'B', x: p1[i].x, y: p1[i].y, t: +T1[i].toFixed(2), inTime: T1[i] >= 0 && T1[i] <= st.dT1, early: T1[i] < 0 } : { need: 'B', miss: true });
   for (let i = 2; i < p1.length; i++) rows.push({ need: '-', x: p1[i].x, y: p1[i].y, t: +T1[i].toFixed(2), early: true });
   if (DR.extra) rows.push(p2[0] ? { need: 'A', x: p2[0].x, y: p2[0].y, t: +T2[0].toFixed(2), inTime: T2[0] >= 0 && T2[0] <= st.dT2, early: T2[0] < 0 } : { need: 'A', miss: true });
-  const run = { rows, at: Date.now(), zs: S.calib?.zs || 1 };
+  const run = { rows, at: Date.now(), zs: S.calib?.zs || 1, type: st.type || 'rings', r10: st.r10, w: st.w, ringB: st.ringB, ringA: st.ringA };
   DR.runs.push(run);
   (S.session.drills ||= []).push({ ...run, dT1: st.dT1, dT2: st.dT2 });
   save();
@@ -985,9 +985,16 @@ function drillFinish() {
   setDS('', `Durchgang ${DR.runs.length}: ${ok.hits} von ${ok.of}`);
   renderDrill();
 }
+// Ringscheibe: Ringwert mit der Toleranz der Wertung (Lochdurchmesser = 2 × Toleranz)
+const ringFor = (r, run, grade) => Core.score(Math.hypot(r.x, r.y), { r10: run.r10, w: run.w, cal: 2 * tolFor(grade) }).ring;
+function hitNeed(run, r, grade = S.settings.grade) {
+  if (run.type === 'rings') return ringFor(r, run, grade) >= (r.need === 'A' ? run.ringA : run.ringB);
+  return zoneHit(r, r.need, run.zs, grade);
+}
+const showOf = (run, r) => run.type === 'rings' ? ringFor(r, run, S.settings.grade) + 'er' : (z => z === '-' ? 'Fehler' : z)(zoneShow(r, run.zs));
 function runOk(run, grade = S.settings.grade) {
   let hits = 0, of = 0;
-  for (const r of run.rows) { if (r.need === '-') continue; of++; if (!r.miss && !r.early && r.inTime && zoneHit(r, r.need, run.zs, grade)) hits++; }
+  for (const r of run.rows) { if (r.need === '-') continue; of++; if (!r.miss && !r.early && r.inTime && hitNeed(run, r, grade)) hits++; }
   return { hits, of };
 }
 function renderDrill() {
@@ -996,21 +1003,24 @@ function renderDrill() {
   $('drillCnt').textContent = `${runs.length} / ${st.runs} Durchgänge`;
   $('drillRuns').innerHTML = runs.map((r, i) => `<div><b>Durchgang ${i + 1}</b>` + r.rows.map(x => {
     if (x.miss) return `<span class="bad">${x.need}: kein Treffer</span>`;
-    if (x.early) return `<span class="bad">${x.need === '-' ? ZN[zoneShow(x, r.zs)] + ' ohne Kommando' : x.need + ': vor dem Signal'}</span>`;
-    const hit = zoneHit(x, x.need, r.zs), z = zoneShow(x, r.zs);
-    return `<span class="${hit && x.inTime ? 'ok' : 'bad'}">${x.need} ${hit ? '✓' : '✕ ' + (z === '-' ? 'Fehler' : z)} ${fmt(x.t)} s${x.inTime ? '' : ' zu spät'}</span>`;
+    if (x.early) return `<span class="bad">${x.need === '-' ? showOf(r, x) + ' ohne Kommando' : x.need + ': vor dem Signal'}</span>`;
+    const hit = hitNeed(r, x), z = showOf(r, x);
+    return `<span class="${hit && x.inTime ? 'ok' : 'bad'}">${x.need} ${hit ? '✓' : '✕'}${r.type === 'rings' || !hit ? ' ' + z : ''} ${fmt(x.t)} s${x.inTime ? '' : ' zu spät'}</span>`;
   }).join('') + `<span>→ ${runOk(r).hits}/${runOk(r).of}</span></div>`).join('');
   const sum = g => runs.reduce((a, r) => a + runOk(r, g).hits, 0), of = runs.reduce((a, r) => a + runOk(r).of, 0), tot = sum(st.grade);
   const done = runs.length >= st.runs;
   $('drillSum').innerHTML = !runs.length ? '' : (done ? (tot >= st.passHits ? `<span class="ok">Bestanden: ${tot} von ${of} Treffern</span>` : `<span class="bad">Nicht bestanden: ${tot} von ${of}, nötig ${st.passHits}</span>`) : `${tot} von ${of} Treffern bisher`) +
     `<div class="mute" style="font:500 14px Inter,sans-serif;margin-top:4px">Streng ${sum('strict')} · Berührung ${sum('touch')} · Kulanz ${sum('kulanz')}</div>`;
   $('bDrill').textContent = busy ? 'Abbrechen' : done ? 'Neue Prüfung starten' : `Durchgang ${runs.length + 1} starten`;
-  for (const [id, k] of [['dT1', 'dT1'], ['dT2', 'dT2'], ['dP', 'pNoch'], ['dRuns', 'runs'], ['dPass', 'passHits'], ['dDistH', 'distH'], ['dDistU', 'distU']]) if (document.activeElement !== $(id)) $(id).value = st[k];
+  for (const [id, k] of [['dT1', 'dT1'], ['dT2', 'dT2'], ['dP', 'pNoch'], ['dRuns', 'runs'], ['dPass', 'passHits'], ['dDistH', 'distH'], ['dDistU', 'distU'], ['dRB', 'ringB'], ['dRA', 'ringA']]) if (document.activeElement !== $(id)) $(id).value = st[k];
+  const rings = !isZones();
+  $('dRBRow').hidden = !rings; $('dRARow').hidden = !rings;
+  $('drillTitle').textContent = rings ? `Übung P8 · Ringscheibe (B ab ${st.ringB}, A ab ${st.ringA})` : 'Übung P8 · Personenscheibe';
   $('dGrade').value = st.grade; $('dVoice').checked = !!st.voice;
 }
 $('bDrill').onclick = () => { const busy = DR.phase === 'wait' || DR.phase === 'fire' || DR.phase === 'fire2'; if (busy) drillAbort(); else drillStart(); };
 $('bDrillNew').onclick = () => { drillAbort(); DR.runs = []; setDS('', 'Bereit'); renderDrill(); };
-for (const [id, k, int] of [['dT1', 'dT1'], ['dT2', 'dT2'], ['dP', 'pNoch', 1], ['dRuns', 'runs', 1], ['dPass', 'passHits', 1], ['dDistH', 'distH'], ['dDistU', 'distU']])
+for (const [id, k, int] of [['dT1', 'dT1'], ['dT2', 'dT2'], ['dP', 'pNoch', 1], ['dRuns', 'runs', 1], ['dPass', 'passHits', 1], ['dDistH', 'distH'], ['dDistU', 'distU'], ['dRB', 'ringB', 1], ['dRA', 'ringA', 1]])
   $(id).addEventListener('change', e => { const v = parseFloat(String(e.target.value).replace(',', '.')); if (isFinite(v) && v >= 0) { S.settings[k] = int ? Math.round(v) : v; save(); } render(); });
 $('dGrade').onchange = e => { S.settings.grade = e.target.value; save(); render(); };
 $('dVoice').onchange = e => { S.settings.voice = e.target.checked; save(); };
@@ -1169,7 +1179,8 @@ function renderHist() {
     const ds = d.toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'short' }) + ', ' + d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
     const zt = s.target?.type === 'zones', dr = (s.drills || []);
     const side = zt ? `${Math.round(zq(s))} %<br><small class="mute" style="font-size:13px">A–C</small>` : `${su.ring}<br><small class="mute" style="font-size:13px">${fmt(su.dec)}</small>`;
-    const sub = zt ? (dr.length ? `${dr.length} Durchgänge · ${dr.reduce((a, r) => a + runOk(r).hits, 0)} von ${dr.reduce((a, r) => a + runOk(r).of, 0)} Treffern` : 'Personenscheibe') : `Ø ${s.shots.length ? fmt(su.dec / s.shots.length) : '–'}`;
+    const drTxt = dr.length ? `Übung: ${dr.length} Durchgänge, ${dr.reduce((a, r) => a + runOk(r).hits, 0)} von ${dr.reduce((a, r) => a + runOk(r).of, 0)} Treffern` : '';
+    const sub = zt ? (drTxt || 'Personenscheibe') : `Ø ${s.shots.length ? fmt(su.dec / s.shots.length) : '–'}${drTxt ? ' · ' + drTxt : ''}`;
     return `<div class="sess"><button data-id="${esc(s.id)}" aria-expanded="${openId === s.id}"><b>${esc(s.shooter)} · ${s.shots.length} Schuss</b><span class="mute" style="font-size:14px">${esc(ds)} · ${sub}</span><span class="sc">${side}</span></button>${openId === s.id ? detailHtml(s) : ''}</div>`;
   }).join('');
   if (openId) { const s = list.find(x => x.id === openId); const cv = document.querySelector('.sdet canvas'); if (s && cv) drawTarget(cv, { tg: { ...s.target, cx: s.target.card / 2, cy: s.target.card / 2 }, shots: s.shots.map((x, i) => ({ ...x, id: 'h' + i })), zoom: true }); }
