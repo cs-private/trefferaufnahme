@@ -94,7 +94,7 @@ function prep(el, corners) {
   const data = ctx.getImageData(0, 0, c.w, c.h);
   const W = Math.round(S.settings.card * PPM);
   const M = Core.homography([[0, 0], [W, 0], [W, W], [0, W]], corners.map(([x, y]) => [x - c.x, y - c.y]));
-  return { data, M, W };
+  return { data, M, W, c };
 }
 function toCanvas(img) {
   const cv = document.createElement('canvas'); cv.width = img.w; cv.height = img.h;
@@ -123,7 +123,8 @@ function restoreRef() {
     if (im.width !== W) return;
     const cv = document.createElement('canvas'); cv.width = W; cv.height = W;
     cv.getContext('2d').drawImage(im, 0, 0);
-    setRef(fromCanvas(cv), null, false); render();
+    setRef(fromCanvas(cv), null, false);
+    reanchor(ref.img); render();
   };
   im.src = url;
 }
@@ -140,26 +141,54 @@ function cornersFor(el) {
   if (Math.abs(iw / ih - c.iw / c.ih) < 0.01) { const f = iw / c.iw; return c.corners.map(([x, y]) => [x * f, y * f]); }
   return null;
 }
-function analyze(el) {
+function analyze(el, anchor = true) {
   const corners = cornersFor(el);
   if (!corners) return { error: 'format' };
-  const { data, M, W } = prep(el, corners);
+  const { data, M, W, c } = prep(el, corners);
   if (!ref || ref.img.w !== W) return { error: 'ref' };
   let cur = Core.warp(data, M, W, W);
   const g = Core.gray(cur);
-  const al = Core.align(ref.gray, g, W, W, Math.round(12 * PPM));
+  const al = Core.align(ref.gray, g, W, W, Math.round(25 * PPM));
   const rf = Core.refine(ref.gray, g, W, W, al.dx, al.dy);
-  cur = Core.warp(data, Core.mul(M, rf.aff), W, W);
+  const Mf = Core.mul(M, rf.aff);
+  cur = Core.warp(data, Mf, W, W);
   Core.normalize(ref.img, cur, 15);
   const curB = Core.blurImg(cur);
-  const [cx, cy] = center();
-  const olds = S.card.holes.map(h => [(cx + h.x) * PPM, (cy - h.y) * PPM]);
   const st = S.settings;
-  const res = Core.detect(ref.blur, curB, { holeR: st.cal / 2 * PPM, border: 2.5 * PPM }, olds, { k: 14 - st.sens, minThr: st.minThr, rEff: S.rEff });
-  const hits = res.hits.map(h => ({ x: h.px / PPM - cx, y: cy - h.py / PPM }));
-  return { cur, curB, res, al, rf, hits };
+  const run = () => {
+    const [cx, cy] = center();
+    const olds = S.card.holes.map(h => [(cx + h.x) * PPM, (cy - h.y) * PPM]);
+    const res = Core.detect(ref.blur, curB, { holeR: st.cal / 2 * PPM, border: 2.5 * PPM }, olds, { k: 14 - st.sens, minThr: st.minThr, rEff: S.rEff });
+    return { res, hits: res.hits.map(h => ({ x: h.px / PPM - cx, y: cy - h.py / PPM })) };
+  };
+  let o = run();
+  // Treffer gefunden: Ringmitte im selben Bild prüfen. Ist die Scheibe im Bild gewandert, Mitte und Löcher mitziehen und neu auswerten.
+  if (anchor && o.hits.length && !o.res.noisy && reanchor(cur)) o = run();
+  // Ecken so nachführen, dass das nächste Bild ohne Versatz entzerrt wird
+  const f = dims(el)[0] / S.calib.iw;
+  const follow = [[0, 0], [W, 0], [W, W], [0, W]].map(([u, v]) => { const [x, y] = Core.apply(Mf, u, v); return [r2((x + c.x) / f), r2((y + c.y) / f)]; });
+  const shift = Math.hypot(al.dx, al.dy) / PPM, sure = !al.edge && rf.n >= 4 && !(rf.maxRes > 2);
+  return { cur, curB, res: o.res, al, rf, hits: o.hits, moved: al.edge, follow: sure && shift > 1 ? follow : null, shift };
 }
+// Ringmitte im aktuellen Bild nachführen. Verrutscht Handy oder Scheibe, wandert die Scheibe im entzerrten Bild;
+// alle Koordinaten der laufenden Scheibe beziehen sich auf die Ringmitte und werden mitgezogen.
+function reanchor(img) {
+  if (isZones() || !S.calib) return 0;
+  const fc = Core.findCenter(img, PPM);
+  if (!fc.ok) return 0;
+  const [cx, cy] = S.calib.center, nx = fc.x / PPM, ny = fc.y / PPM, d = Math.hypot(nx - cx, ny - cy);
+  if (d < 1.5 || d > 45) return 0;
+  const dx = cx - nx, dy = ny - cy;
+  for (const h of S.card.holes) { h.x = r2(h.x + dx); h.y = r2(h.y + dy); }
+  for (const s of S.session.shots) if ((s.c || 1) === S.card.n && !S.card.holes.some(h => h.id === s.id)) { s.x = r2(s.x + dx); s.y = r2(s.y + dy); }
+  for (const s of S.session.shots) { const h = S.card.holes.find(h => h.id === s.id); if (h) { s.x = h.x; s.y = h.y; } }
+  S.calib.center = [r2(nx), r2(ny)];
+  rescore(); save();
+  return d;
+}
+function followCorners(r) { if (r.follow && S.calib) { S.calib.corners = r.follow; save(); } }
 function accept(r) {
+  followCorners(r);
   setRef(r.cur, r.curB);
   lastRes = r.res; maskCv = makeMask(r.res);
   if (r.res.rEff) S.rEff = S.rEff ? 0.7 * S.rEff + 0.3 * r.res.rEff : r.res.rEff;
@@ -180,6 +209,7 @@ async function processFiles(files) {
       URL.revokeObjectURL(el.src);
       if (r.error === 'format') { msg = 'Das Foto hat ein anderes Format als bei der Einrichtung.'; break; }
       if (r.error) { msg = 'Bitte die Scheibe neu einrichten.'; break; }
+      if (r.moved) { msg = 'Das Bild ist zu stark verschoben. Bitte neu ausrichten.'; break; }
       if (r.res.noisy) { lastRes = r.res; maskCv = makeMask(r.res); msg = 'Zu viel Veränderung im Bild. Kamera bewegt oder Licht anders?'; break; }
       accept(r);
       if (r.hits.length) { addShots(r.hits, false); total += r.hits.length; }
@@ -286,7 +316,7 @@ let tview = null;
 function geo() { const st = S.settings, [cx, cy] = center(); return { type: st.type || 'rings', zs: S.calib?.zs || 1, card: st.card, r10: st.r10, w: st.w, black: st.black, grey: st.grey || 0, cal: st.cal, cx, cy }; }
 function drawMain() {
   const ss = S.session, demo = !S.calib && !ss.shots.length;
-  const shots = demo ? DEMO : ss.shots, curSer = ss.series;
+  const shots = demo ? DEMO : ss.shots.filter(s => (s.c || 1) === S.card.n), curSer = ss.series;
   const sers = shots.filter(s => s.s === curSer);
   tview = drawTarget($('tgt'), {
     tg: geo(), shots, curSer: demo ? null : curSer, last: shots.at(-1)?.id, sel, view: S.view, zoom: S.zoom,
@@ -315,7 +345,7 @@ function render() {
   $('bZoom').setAttribute('aria-pressed', String(S.zoom));
   drawMain();
   const shots = demo ? DEMO.map(s => ({ ...s, ...Core.score(Math.hypot(s.x, s.y), tgt()) })) : ss.shots;
-  const last = shots.at(-1), Z = isZones() && !demo, zs = S.calib?.zs || 1;
+  const last = demo ? shots.at(-1) : shots.filter(s => (s.c || 1) === S.card.n).at(-1), Z = isZones() && !demo, zs = S.calib?.zs || 1;
   if (last && Z) {
     const z = zoneShow(last, zs), inC = Core.zoneOf(...zuv(last, zs), 0);
     $('lastDec').textContent = z === '-' ? '✕' : z;
@@ -326,8 +356,8 @@ function render() {
     $('lastRing').textContent = demo ? `Beispiel · ${last.ring}er` : `Schuss ${last.n} · ${last.ring}er`;
     $('lastPos').textContent = `${clock(last.x, last.y)} Uhr · ${fmt(Math.hypot(last.x, last.y))} mm von der Mitte${last.same === 2 ? ' · selbes Loch, geschätzt' : last.same ? ' · selbes Loch' : last.m ? ' · manuell' : ''}`;
   } else {
-    $('lastDec').textContent = '–'; $('lastRing').textContent = 'Noch kein Schuss';
-    $('lastPos').textContent = S.calib ? 'Schießen, dann „Foto nach Schuss“' : 'Richte zuerst die Scheibe ein';
+    $('lastDec').textContent = '–'; $('lastRing').textContent = shots.length ? 'Neue Scheibe' : 'Noch kein Schuss';
+    $('lastPos').textContent = !S.calib ? 'Richte zuerst die Scheibe ein' : L.timer ? 'Live-Erkennung läuft' : 'Schießen, dann „Foto nach Schuss“';
   }
   const t = sums(shots);
   if (Z) {
@@ -360,7 +390,7 @@ function render() {
     const g = groups[k], su = sums(g);
     const head = Z ? g.filter(s => 'ABC'.includes(zoneShow(s, zs))).length + ' von ' + g.length + ' in A–C' : `${su.ring} · ${fmt(su.dec)}`;
     return `<div class="ser"><h3><span>Serie ${k}${k === ss.series && !demo ? ' · läuft' : ''}</span><span>${head}</span></h3><div class="chips">` +
-      g.map(s => `<button class="chip${s.id === last.id ? ' last' : ''}" data-id="${esc(s.id)}" aria-pressed="${s.id === sel}">${Z ? zoneShow(s, zs).replace('-', '✕') : fmt(s.dec)}<small>${s.n}${s.same === 2 ? ' ≈' : s.same ? ' =' : ''}</small></button>`).join('') + '</div></div>';
+      g.map(s => `<button class="chip${s.id === last?.id ? ' last' : ''}" data-id="${esc(s.id)}" aria-pressed="${s.id === sel}">${Z ? zoneShow(s, zs).replace('-', '✕') : fmt(s.dec)}<small>${s.n}${s.same === 2 ? ' ≈' : s.same ? ' =' : ''}</small></button>`).join('') + '</div></div>';
   }).join('') || '';
   $('bUndo').disabled = !undo.length;
   $('bNextSer').disabled = !cur.length || demo;
@@ -585,10 +615,12 @@ function setupSource(el) {
   pv.getContext('2d').drawImage(el, 0, 0, pv.width, pv.height);
   SU.prev = pv;
   SU.rot = 0;
-  if (S.calib && S.calib.iw === iw && S.calib.ih === ih) {
+  const auto = autoCorners();
+  if (auto) SU.corners = auto;
+  else if (S.calib && S.calib.iw === iw && S.calib.ih === ih) {
     SU.corners = Core.orderCorners(S.calib.corners);
     for (let k = 0; k < 4; k++) if (rotCorners(SU.corners, k).every((p, i) => Math.hypot(p[0] - S.calib.corners[i][0], p[1] - S.calib.corners[i][1]) < 1)) SU.rot = k;
-  } else SU.corners = autoCorners() || [[iw * .3, ih * .2], [iw * .7, ih * .2], [iw * .7, ih * .8], [iw * .3, ih * .8]];
+  } else SU.corners = [[iw * .3, ih * .2], [iw * .7, ih * .2], [iw * .7, ih * .8], [iw * .3, ih * .8]];
   suStep(2);
 }
 // Ecken um k Vierteldrehungen weiterreichen: dreht das entzerrte Bild jeweils um 90° im Uhrzeigersinn
@@ -702,8 +734,13 @@ $('suNext').onclick = () => {
   SU.autoRot = !!o.k;
   if (o.k) { SU.rot = ((SU.rot || 0) + o.k) % 4; fc = suWarp(); }
   SU.r10 = S.settings.r10; SU.w = S.settings.w; SU.zoom = false; $('suRZoom').setAttribute('aria-pressed', 'false');
-  if (SU.mode === 'new' && fc.ok) fitRingsNow(false);
-  $('ringNote').textContent = (SU.autoRot ? 'Scheibe automatisch aufgerichtet. ' : '') + (fc.mirror ? 'Mitte aus Spiegel und Ringlinien bestimmt.' : fc.ok ? 'Mitte aus den Ringlinien bestimmt.' : 'Mitte nicht sicher gefunden: Kreuz bitte von Hand in die Mitte ziehen.');
+  if (SU.mode === 'new' && fc.ok && S.settings.preset === 'custom') { fitRingsNow(false); SU.ringsSet = true; }
+  let hint = '';
+  if (fc.ok && S.settings.preset !== 'custom') {
+    const fr = Core.fitRings(SU.ref, SU.center[0] * PPM, SU.center[1] * PPM, PPM);
+    if (fr && fr.lines >= 3 && Math.abs(fr.w - S.settings.w) > 0.6) hint = ` Die Ringe sehen nach ${fmt(fr.w)} mm Abstand aus, eingestellt sind ${fmt(S.settings.w)} mm: Scheibentyp prüfen oder „Ringe erkennen“.`;
+  }
+  $('ringNote').textContent = (SU.autoRot ? 'Scheibe automatisch aufgerichtet. ' : '') + (fc.mirror ? 'Mitte aus Spiegel und Ringlinien bestimmt.' : fc.ok ? 'Mitte aus den Ringlinien bestimmt.' : 'Mitte nicht sicher gefunden: Kreuz bitte von Hand in die Mitte ziehen.') + hint;
   suStep(3);
 };
 function fitRingsNow(show) {
@@ -716,10 +753,10 @@ function syncRingInputs() {
   $('suR10').value = SU.r10 * 2; $('suW').value = SU.w;
   $('suR10V').textContent = fmt(SU.r10 * 2, 2) + ' mm'; $('suWV').textContent = fmt(SU.w, 2) + ' mm';
 }
-$('suFit').onclick = () => { if (isZones()) { const f = zoneFitNow(); $('ringNote').textContent = f.ok ? 'Zonen erkannt.' : 'Zonen nicht sicher erkannt, bitte Lage prüfen.'; } else fitRingsNow(true); drawRings(); };
+$('suFit').onclick = () => { if (isZones()) { const f = zoneFitNow(); $('ringNote').textContent = f.ok ? 'Zonen erkannt.' : 'Zonen nicht sicher erkannt, bitte Lage prüfen.'; } else { fitRingsNow(true); SU.ringsSet = true; } drawRings(); };
 $('suRZoom').onclick = () => { SU.zoom = !SU.zoom; $('suRZoom').setAttribute('aria-pressed', String(SU.zoom)); drawRings(); };
-$('suR10').oninput = e => { SU.r10 = +e.target.value / 2; syncRingInputs(); drawRings(); };
-$('suW').oninput = e => { SU.w = +e.target.value; syncRingInputs(); drawRings(); };
+$('suR10').oninput = e => { SU.r10 = +e.target.value / 2; SU.ringsSet = true; syncRingInputs(); drawRings(); };
+$('suW').oninput = e => { SU.w = +e.target.value; SU.ringsSet = true; syncRingInputs(); drawRings(); };
 let rv = null;
 function drawRings() {
   if (!SU?.view) return;
@@ -763,22 +800,24 @@ const rUp = () => { if (SU) SU.rdrag = null; };
 $('rCv').addEventListener('pointerup', rUp); $('rCv').addEventListener('pointercancel', rUp);
 $('suDone').onclick = () => {
   const keep = SU.mode === 'realign', old = S.calib, fin = finalCorners();
-  if (keep && old && old.iw === SU.iw && old.ih === SU.ih) {
-    // gleicher Bildpunkt vorher und nachher: Treffer in die neue Ausrichtung umrechnen
-    const W = Math.round(S.settings.card * PPM), sq = [[0, 0], [W, 0], [W, W], [0, W]];
-    const Hold = Core.homography(sq, old.corners), Hnew = Core.homography(fin, sq);
-    const [ocx, ocy] = old.center, [ncx, ncy] = SU.center;
-    const move = p => {
-      const [ix, iy] = Core.apply(Hold, (ocx + p.x) * PPM, (ocy - p.y) * PPM), [u, v] = Core.apply(Hnew, ix, iy);
-      p.x = r2(u / PPM - ncx); p.y = r2(ncy - v / PPM);
-    };
-    const ids = new Set(S.card.holes.map(h => h.id));
-    S.card.holes.forEach(move);
-    S.session.shots.forEach(s => { const h = S.card.holes.find(h => h.id === s.id); if (h) { s.x = h.x; s.y = h.y; } else if (s.c === S.card.n && !ids.has(s.id)) move(s); });
+  if (keep && old) {
+    // Koordinaten beziehen sich auf die Mitte der Scheibe und bleiben gültig, auch wenn Handy oder Scheibe verrutscht sind.
+    // Nur eine geänderte Drehung (Vierteldrehungen im Uhrzeigersinn) wird umgerechnet.
+    const dk = (((SU.rot || 0) - (old.rot || 0)) % 4 + 4) % 4;
+    const turn = p => { for (let i = 0; i < dk; i++) { const x = p.x; p.x = r2(p.y); p.y = r2(-x); } };
+    if (dk) {
+      const ids = new Set(S.card.holes.map(h => h.id));
+      S.card.holes.forEach(turn);
+      S.session.shots.forEach(s => { const h = S.card.holes.find(h => h.id === s.id); if (h) { s.x = h.x; s.y = h.y; } else if ((s.c || 1) === S.card.n && !ids.has(s.id)) turn(s); });
+    }
   }
   S.calib = { corners: fin.map(p => p.map(r2)), iw: SU.iw, ih: SU.ih, center: SU.center.map(v => r2(v)), live: !!SU.live, rot: SU.rot || 0, zs: isZones() ? +(SU.zs || 1).toFixed(4) : undefined };
-  if (!isZones() && Math.abs(SU.r10 - S.settings.r10) > 0.01 || Math.abs(SU.w - S.settings.w) > 0.01) { S.settings.r10 = r2(SU.r10); S.settings.w = r2(SU.w); S.settings.preset = 'custom'; }
-  if (!keep) { S.card = { n: S.card.n + 1, holes: [] }; }
+  if (!isZones() && SU.ringsSet && (Math.abs(SU.r10 - S.settings.r10) > 0.01 || Math.abs(SU.w - S.settings.w) > 0.01)) { S.settings.r10 = r2(SU.r10); S.settings.w = r2(SU.w); S.settings.preset = 'custom'; }
+  if (!keep) {
+    S.card = { n: S.card.n + 1, holes: [] };
+    // neue Scheibe, neue Serie
+    if (S.session.shots.some(s => s.s === S.session.series)) S.session.series++;
+  }
   rescore();
   setRef(SU.ref);
   maskCv = null; lastRes = null; undo = [];
@@ -810,7 +849,12 @@ async function liveStart(deviceId) {
   S.liveDev = curId || null; save();
   $('lvCam').innerHTML = devs.map((d, i) => `<option value="${esc(d.deviceId)}"${d.deviceId === curId ? ' selected' : ''}>${esc(d.label || 'Kamera ' + (i + 1))}</option>`).join('');
   const cap = L.track.getCapabilities?.() || {}, z = $('lvZoom');
-  if (cap.zoom) { z.hidden = false; z.min = cap.zoom.min; z.max = cap.zoom.max; z.step = cap.zoom.step || 0.1; z.value = L.track.getSettings().zoom || cap.zoom.min; } else z.hidden = true;
+  if (cap.zoom) {
+    z.hidden = false; z.min = cap.zoom.min; z.max = cap.zoom.max; z.step = cap.zoom.step || 0.1;
+    const want = S.liveZoom?.[curId];
+    if (want && want >= cap.zoom.min && want <= cap.zoom.max) try { await L.track.applyConstraints({ advanced: [{ zoom: want }] }); } catch {}
+    z.value = L.track.getSettings().zoom || cap.zoom.min;
+  } else z.hidden = true;
 }
 // Schusserkennung über das Mikrofon: kurzer, lauter Pegelsprung
 async function micStart() {
@@ -859,6 +903,14 @@ $('bLive').onclick = async () => {
       const vd = $('lvMini');
       for (let i = 0; i < 40 && !vd.videoWidth; i++) await new Promise(r => setTimeout(r, 100));
       if (vd.videoWidth === S.calib.iw && vd.videoHeight === S.calib.ih) {
+        await new Promise(r => setTimeout(r, 600));
+        const chk = analyze(vd, false);
+        if (chk.error || chk.moved || chk.res?.noisy) {
+          openSetup('realign'); $('suLive').click();
+          toast('Das Bild passt nicht mehr zur Einrichtung. Bitte kurz neu ausrichten, die Treffer bleiben erhalten.');
+          return;
+        }
+        if (chk.follow) followCorners(chk);
         if (S.settings.mic) await micStart();
         liveRunLoop(); render(); toast('Live läuft weiter. Ist das Handy verrutscht: „Neu ausrichten“.');
         return;
@@ -869,7 +921,11 @@ $('bLive').onclick = async () => {
   $('suLive').click();
 };
 $('lvCam').onchange = e => liveStart(e.target.value).catch(err => toast(err.message));
-$('lvZoom').oninput = e => L.track?.applyConstraints({ advanced: [{ zoom: +e.target.value }] }).catch(() => {});
+$('lvZoom').oninput = e => {
+  const zv = +e.target.value, id = L.track?.getSettings?.().deviceId;
+  L.track?.applyConstraints({ advanced: [{ zoom: zv }] }).catch(() => {});
+  if (id) { S.liveZoom = { ...(S.liveZoom || {}), [id]: zv }; save(); }
+};
 $('lvGrab').onclick = () => {
   const vd = $('lvBig'); if (!vd.videoWidth) return;
   const cv = document.createElement('canvas'); cv.width = vd.videoWidth; cv.height = vd.videoHeight;
@@ -1037,8 +1093,13 @@ function liveTick() {
   L.busy = true; L.bg = now;
   const idle = L.mic ? 'Live · wartet auf Schuss' : 'Live · beobachtet';
   try {
-    const r = analyze(vd);
+    const r = analyze(vd, !!L.pending);
     if (r.error) { $('liveState').textContent = 'Live · neu einrichten'; return; }
+    if (r.moved) {
+      L.pending = null; $('liveState').textContent = 'Live · Bild verschoben';
+      if (now - (L.movedToast || 0) > 20000) { L.movedToast = now; toast('Handy oder Scheibe stark verrutscht. Bitte neu ausrichten.', 'Neu ausrichten', () => { openSetup('realign'); $('suLive').click(); }); }
+      return;
+    }
     if (r.res.noisy) { L.pending = null; $('liveState').textContent = 'Live · Bewegung im Bild'; return; }
     if (!r.hits.length) {
       L.pending = null;
@@ -1064,7 +1125,7 @@ function liveTick() {
         } else toast('Schuss gehört, aber kein Loch gefunden.', 'Setzen', () => setManual(true));
       }
       if (!L.shot) $('liveState').textContent = idle;
-      if (!L.shot && now - L.last > 15000 && r.res.frac < 0.002) { setRef(r.cur, r.curB, false); L.last = now; }
+      if (!L.shot && r.res.frac < 0.002 && (now - L.last > 15000 || r.follow)) { followCorners(r); setRef(r.cur, r.curB, false); L.last = now; }
       return;
     }
     if (L.pending && sameHits(r.hits, L.pending.hits)) L.pending.n++; else L.pending = { hits: r.hits, n: 1 };
