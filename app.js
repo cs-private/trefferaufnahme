@@ -177,7 +177,7 @@ function reanchor(img) {
   const fc = Core.findCenter(img, PPM);
   if (!fc.ok) return 0;
   const [cx, cy] = S.calib.center, nx = fc.x / PPM, ny = fc.y / PPM, d = Math.hypot(nx - cx, ny - cy);
-  if (d < 1.5 || d > 45) return 0;
+  if (!fc.mirror || d < 4 || d > 45) return 0;
   const dx = cx - nx, dy = ny - cy;
   for (const h of S.card.holes) { h.x = r2(h.x + dx); h.y = r2(h.y + dy); }
   for (const s of S.session.shots) if ((s.c || 1) === S.card.n && !S.card.holes.some(h => h.id === s.id)) { s.x = r2(s.x + dx); s.y = r2(s.y + dy); }
@@ -614,10 +614,21 @@ function setupSource(el) {
   const pv = document.createElement('canvas'); pv.width = Math.round(iw * sc); pv.height = Math.round(ih * sc);
   pv.getContext('2d').drawImage(el, 0, 0, pv.width, pv.height);
   SU.prev = pv;
-  SU.rot = 0;
-  const auto = autoCorners();
-  if (auto) SU.corners = auto;
-  else if (S.calib && S.calib.iw === iw && S.calib.ih === ih) {
+  SU.rot = 0; SU.inherit = false;
+  const auto = autoCorners(), same = S.calib && S.calib.iw === iw && S.calib.ih === ih;
+  if (auto) {
+    SU.corners = auto;
+    // Lage von der bisherigen Einrichtung übernehmen: die Drehung, bei der die neuen Ecken den alten am nächsten liegen
+    if (same) {
+      let bd = Infinity;
+      for (let k = 0; k < 4; k++) {
+        const d = rotCorners(auto, k).reduce((a, p, i) => a + Math.hypot(p[0] - S.calib.corners[i][0], p[1] - S.calib.corners[i][1]), 0);
+        if (d < bd) { bd = d; SU.rot = k; }
+      }
+      SU.inherit = true;
+    }
+  } else if (same) {
+    SU.inherit = true;
     SU.corners = Core.orderCorners(S.calib.corners);
     for (let k = 0; k < 4; k++) if (rotCorners(SU.corners, k).every((p, i) => Math.hypot(p[0] - S.calib.corners[i][0], p[1] - S.calib.corners[i][1]) < 1)) SU.rot = k;
   } else SU.corners = [[iw * .3, ih * .2], [iw * .7, ih * .2], [iw * .7, ih * .8], [iw * .3, ih * .8]];
@@ -730,7 +741,8 @@ $('suNext').onclick = () => {
   if (zones) return setupZones();
   let fc = suWarp();
   // Lage automatisch: Ringzahlen waagerecht, Aufdruck unten
-  const o = Core.orientation(SU.ref, SU.center[0] * PPM, SU.center[1] * PPM, PPM);
+  // Lage nur bei der ersten Einrichtung selbst erkennen, sonst bleibt sie wie bisher (Zahlenerkennung ist im Livebild zu unsicher)
+  const o = SU.inherit ? { k: null } : Core.orientation(SU.ref, SU.center[0] * PPM, SU.center[1] * PPM, PPM);
   SU.autoRot = !!o.k;
   if (o.k) { SU.rot = ((SU.rot || 0) + o.k) % 4; fc = suWarp(); }
   SU.r10 = S.settings.r10; SU.w = S.settings.w; SU.zoom = false; $('suRZoom').setAttribute('aria-pressed', 'false');
