@@ -159,7 +159,7 @@ function analyze(el, anchor = true) {
     const [cx, cy] = center();
     const olds = S.card.holes.map(h => [(cx + h.x) * PPM, (cy - h.y) * PPM]);
     const res = Core.detect(ref.blur, curB, { holeR: st.cal / 2 * PPM, border: 2.5 * PPM }, olds, { k: 14 - st.sens, minThr: st.minThr, rEff: S.rEff });
-    return { res, hits: res.hits.map(h => ({ x: h.px / PPM - cx, y: cy - h.py / PPM })) };
+    return { res, hits: res.hits.map(h => ({ x: h.px / PPM - cx, y: cy - h.py / PPM, score: h.score })) };
   };
   let o = run();
   // Treffer gefunden: Ringmitte im selben Bild prüfen. Ist die Scheibe im Bild gewandert, Mitte und Löcher mitziehen und neu auswerten.
@@ -615,28 +615,32 @@ function setupSource(el) {
   pv.getContext('2d').drawImage(el, 0, 0, pv.width, pv.height);
   SU.prev = pv;
   SU.rot = 0; SU.inherit = false;
-  const auto = autoCorners(), same = S.calib && S.calib.iw === iw && S.calib.ih === ih;
-  if (auto) {
-    SU.corners = auto;
-    // Lage von der bisherigen Einrichtung übernehmen: die Drehung, bei der die neuen Ecken den alten am nächsten liegen
-    if (same) {
-      let bd = Infinity;
-      for (let k = 0; k < 4; k++) {
-        const d = rotCorners(auto, k).reduce((a, p, i) => a + Math.hypot(p[0] - S.calib.corners[i][0], p[1] - S.calib.corners[i][1]), 0);
-        if (d < bd) { bd = d; SU.rot = k; }
-      }
-      SU.inherit = true;
-    }
-  } else if (same) {
+  if (S.calib && S.calib.iw === iw && S.calib.ih === ih) {
+    // bisherige Ecken nehmen (laufen im Livebetrieb mit) und per Bildvergleich auf die jetzige Lage nachziehen
+    const base = trackCorners(el) || S.calib.corners;
+    SU.corners = Core.orderCorners(base.map(p => p.slice()));
+    for (let k = 0; k < 4; k++) if (rotCorners(SU.corners, k).every((p, i) => Math.hypot(p[0] - base[i][0], p[1] - base[i][1]) < 1)) SU.rot = k;
     SU.inherit = true;
-    SU.corners = Core.orderCorners(S.calib.corners);
-    for (let k = 0; k < 4; k++) if (rotCorners(SU.corners, k).every((p, i) => Math.hypot(p[0] - S.calib.corners[i][0], p[1] - S.calib.corners[i][1]) < 1)) SU.rot = k;
-  } else SU.corners = [[iw * .3, ih * .2], [iw * .7, ih * .2], [iw * .7, ih * .8], [iw * .3, ih * .8]];
+  } else SU.corners = autoCorners() || [[iw * .3, ih * .2], [iw * .7, ih * .2], [iw * .7, ih * .8], [iw * .3, ih * .8]];
   suStep(2);
 }
 // Ecken um k Vierteldrehungen weiterreichen: dreht das entzerrte Bild jeweils um 90° im Uhrzeigersinn
 function rotCorners(cs, k) { let c = cs.map(p => p.slice()); for (let i = 0; i < ((k % 4) + 4) % 4; i++) c = [c[3], c[0], c[1], c[2]]; return c; }
 const finalCorners = () => rotCorners(SU.corners, SU.rot || 0);
+// Ecken der bisherigen Einrichtung auf ein neues Bild nachziehen: Bildvergleich mit der Referenz, wie im Livebetrieb
+function trackCorners(el) {
+  try {
+    if (!ref || !S.calib) return null;
+    const corners = cornersFor(el); if (!corners) return null;
+    const { data, M, W, c } = prep(el, corners);
+    if (ref.img.w !== W) return null;
+    const g = Core.gray(Core.warp(data, M, W, W));
+    const al = Core.align(ref.gray, g, W, W, Math.round(25 * PPM));
+    if (al.edge) return null;
+    const rf = Core.refine(ref.gray, g, W, W, al.dx, al.dy), Mf = Core.mul(M, rf.aff), f = dims(el)[0] / S.calib.iw;
+    return [[0, 0], [W, 0], [W, W], [0, W]].map(([u, v]) => { const [x, y] = Core.apply(Mf, u, v); return [r2((x + c.x) / f), r2((y + c.y) / f)]; });
+  } catch { return null; }
+}
 function autoCorners() {
   const f = 480 / Math.max(SU.iw, SU.ih), w = Math.round(SU.iw * f), h = Math.round(SU.ih * f);
   const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
@@ -868,30 +872,67 @@ async function liveStart(deviceId) {
     z.value = L.track.getSettings().zoom || cap.zoom.min;
   } else z.hidden = true;
 }
-// Schusserkennung über das Mikrofon: kurzer, lauter Pegelsprung
+// Schusserkennung über das Mikrofon: kurzer, lauter Pegelsprung.
+// Die Erkennung läuft im Audio-Thread (AudioWorklet), damit kein Knall verloren geht, während die Bildauswertung rechnet.
+const BANG_SRC = `class Bang extends AudioWorkletProcessor {
+  constructor() { super(); this.base = 0.02; this.last = -1; this.thr = 0.3; this.lvl = 0; this.n = 0; this.port.onmessage = e => { if (e.data.thr) this.thr = e.data.thr; }; }
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0]; if (!ch) return true;
+    let pk = 0; for (let i = 0; i < ch.length; i++) { const a = ch[i] < 0 ? -ch[i] : ch[i]; if (a > pk) pk = a; }
+    const thr = Math.max(this.thr, 6 * this.base);
+    if (pk >= thr && currentTime - this.last > 0.3) { this.last = currentTime; this.port.postMessage({ t: currentTime }); }
+    else this.base = 0.99946 * this.base + 0.00054 * Math.min(pk, 0.2);
+    if (pk > this.lvl) this.lvl = pk;
+    if (++this.n % 8 === 0) { this.port.postMessage({ lvl: this.lvl, thr }); this.lvl = 0; }
+    return true;
+  }
+}
+registerProcessor('bang', Bang);`;
+function onBang(lag) {
+  const pnow = performance.now() - lag;
+  if (pnow <= (L.muteUntil || 0)) return;
+  if (L.mic) L.mic.lastShot = pnow;
+  L.shot = Date.now() - lag; L.bangs = (L.bangs || 0) + 1; L.pending = null; drillMic(pnow);
+  if (L.timer) $('liveState').textContent = 'Live · Schuss gehört';
+}
 async function micStart() {
   if (L.mic || !S.settings.mic) return !!L.mic;
   try {
     const s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }, video: false });
     L.audio ||= new (window.AudioContext || window.webkitAudioContext)();
     L.audio.resume?.();
-    const an = L.audio.createAnalyser(); an.fftSize = 2048; // ~43 ms Puffer, länger als der Abfrageabstand: kein Knall fällt durch
-    L.audio.createMediaStreamSource(s).connect(an);
-    L.mic = { s, an, buf: new Float32Array(an.fftSize), base: 0.02, lastShot: 0, timer: setInterval(micPoll, 25) };
+    const src = L.audio.createMediaStreamSource(s);
+    try {
+      if (L.audio.audioWorklet && L.wk !== L.audio) { await L.audio.audioWorklet.addModule(URL.createObjectURL(new Blob([BANG_SRC], { type: 'application/javascript' }))); L.wk = L.audio; }
+      if (L.wk === L.audio) {
+        const node = new AudioWorkletNode(L.audio, 'bang');
+        node.port.onmessage = e => {
+          const d = e.data;
+          if (d.lvl !== undefined) { $('micLvl').style.width = Math.min(100, d.lvl / d.thr * 100).toFixed(0) + '%'; return; }
+          onBang(Math.max(0, (L.audio.currentTime - d.t) * 1000));
+        };
+        src.connect(node); node.connect(L.audio.destination);
+        node.port.postMessage({ thr: S.settings.micThr });
+        L.mic = { s, src, node, lastShot: 0, timer: setInterval(() => node.port.postMessage({ thr: S.settings.micThr }), 1000) };
+        return true;
+      }
+    } catch {}
+    // Rückfall: Pegel im Hauptthread abfragen
+    const an = L.audio.createAnalyser(); an.fftSize = 2048; // ~43 ms Puffer, länger als der Abfrageabstand
+    src.connect(an);
+    L.mic = { s, src, an, buf: new Float32Array(an.fftSize), base: 0.02, lastShot: 0, timer: setInterval(micPoll, 25) };
     return true;
   } catch { return false; }
 }
-function micStop() { if (!L.mic) return; clearInterval(L.mic.timer); L.mic.s.getTracks().forEach(t => t.stop()); L.mic = null; }
+function micStop() { if (!L.mic) return; clearInterval(L.mic.timer); try { L.mic.node?.disconnect(); L.mic.src?.disconnect(); } catch {} L.mic.s.getTracks().forEach(t => t.stop()); L.mic = null; }
 function micPoll() {
-  const m = L.mic; if (!m) return;
+  const m = L.mic; if (!m || !m.an) return;
   m.an.getFloatTimeDomainData(m.buf);
   let pk = 0; for (const v of m.buf) { const a = v < 0 ? -v : v; if (a > pk) pk = a; }
   const now = performance.now(), thr = Math.max(S.settings.micThr, 6 * m.base);
   $('micLvl').style.width = Math.min(100, pk / thr * 100).toFixed(0) + '%';
-  if (pk >= thr && now - m.lastShot > 300 && now > (L.muteUntil || 0)) {
-    m.lastShot = now; L.shot = Date.now(); L.pending = null; drillMic(now);
-    if (L.timer) $('liveState').textContent = 'Live · Schuss gehört';
-  } else m.base = 0.995 * m.base + 0.005 * Math.min(pk, 0.2);
+  if (pk >= thr && now - m.lastShot > 300 && now > (L.muteUntil || 0)) onBang(0);
+  else m.base = 0.995 * m.base + 0.005 * Math.min(pk, 0.2);
 }
 async function wakeOn() { try { L.wake = await navigator.wakeLock?.request('screen'); } catch {} }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && L.timer) wakeOn(); });
@@ -959,7 +1000,7 @@ function liveRunLoop() {
   L.audio?.resume?.();
   $('liveBar').hidden = false; $('micBox').hidden = !L.mic;
   $('liveState').textContent = L.mic ? 'Live · wartet auf Schuss' : 'Live · beobachtet';
-  L.pending = null; L.last = Date.now(); L.shot = 0; L.bg = 0;
+  L.pending = null; L.last = Date.now(); L.shot = 0; L.bg = 0; L.bangs = 0;
   L.timer = setInterval(liveTick, 250);
   wakeOn();
 }
@@ -1118,7 +1159,7 @@ function liveTick() {
       // Knall gehört, kein neues Loch, aber ein altes Loch hat sich verändert: Schuss durchs selbe Loch
       const oc = r.res.oldChange?.[0], hole = oc && S.card.holes[oc.i];
       if (L.shot > 0 && since > 900 && hole) {
-        L.shot = 0; accept(r); addShots([{ x: hole.x, y: hole.y }], false, true); beep();
+        L.shot = 0; L.bangs = 0; accept(r); addShots([{ x: hole.x, y: hole.y }], false, true); beep();
         const ref0 = S.session.shots.find(s => s.id === hole.id);
         $('liveState').textContent = 'Live · selbes Loch';
         toast(`Schuss durchs selbe Loch${ref0 ? ' wie Schuss ' + ref0.n : ''} gewertet.`, 'Rückgängig', doUndo);
@@ -1127,7 +1168,7 @@ function liveTick() {
       if (L.shot > 0 && since > 2500) {
         // Knall gehört, nichts verändert: sauber durch ein vorhandenes Loch. Ohne Rückfrage werten,
         // geschätzt am Loch, das der Treffpunktlage der laufenden Serie am nächsten liegt.
-        L.shot = 0;
+        L.shot = 0; L.bangs = 0;
         const hole = pickSameHole();
         if (hole) {
           addShots([{ x: hole.x, y: hole.y }], false, 2); beep();
@@ -1143,9 +1184,22 @@ function liveTick() {
     if (L.pending && sameHits(r.hits, L.pending.hits)) L.pending.n++; else L.pending = { hits: r.hits, n: 1 };
     $('liveState').textContent = 'Live · prüft Treffer';
     if (L.pending.n >= 2) {
-      accept(r); addShots(r.hits, false); beep();
-      L.pending = null; L.last = now; L.shot = 0;
-      $('liveState').textContent = r.hits.length > 1 ? `Live · ${r.hits.length} Treffer` : 'Live · Treffer';
+      let hits = r.hits;
+      if (L.mic) {
+        // mit Mikrofon zählt nur, was zu einem Knall gehört: Risse und sich bewegende Papierlappen knallen nicht
+        const allow = L.bangs || 0;
+        if (!allow) {
+          followCorners(r); setRef(r.cur, r.curB, false); lastRes = r.res; maskCv = makeMask(r.res);
+          L.pending = null; L.last = now;
+          $('liveState').textContent = 'Live · Veränderung ohne Schuss';
+          toast('Veränderung ohne Knall nicht gewertet (Riss im Papier?).', 'Doch werten', () => { addShots(r.hits, false); });
+          return;
+        }
+        if (hits.length > allow) hits = [...hits].sort((a, b) => b.score - a.score).slice(0, allow);
+      }
+      accept(r); addShots(hits, false); beep();
+      L.pending = null; L.last = now; L.shot = 0; L.bangs = 0;
+      $('liveState').textContent = hits.length > 1 ? `Live · ${hits.length} Treffer` : 'Live · Treffer';
     }
   } catch (e) { $('liveState').textContent = 'Live · Fehler'; }
   finally { L.busy = false; }
