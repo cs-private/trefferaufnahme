@@ -286,7 +286,7 @@ let tview = null;
 function geo() { const st = S.settings, [cx, cy] = center(); return { type: st.type || 'rings', zs: S.calib?.zs || 1, card: st.card, r10: st.r10, w: st.w, black: st.black, grey: st.grey || 0, cal: st.cal, cx, cy }; }
 function drawMain() {
   const ss = S.session, demo = !S.calib && !ss.shots.length;
-  const shots = demo ? DEMO : ss.shots, curSer = ss.series;
+  const shots = demo ? DEMO : ss.shots.filter(s => (s.c || 1) === S.card.n), curSer = ss.series;
   const sers = shots.filter(s => s.s === curSer);
   tview = drawTarget($('tgt'), {
     tg: geo(), shots, curSer: demo ? null : curSer, last: shots.at(-1)?.id, sel, view: S.view, zoom: S.zoom,
@@ -315,7 +315,7 @@ function render() {
   $('bZoom').setAttribute('aria-pressed', String(S.zoom));
   drawMain();
   const shots = demo ? DEMO.map(s => ({ ...s, ...Core.score(Math.hypot(s.x, s.y), tgt()) })) : ss.shots;
-  const last = shots.at(-1), Z = isZones() && !demo, zs = S.calib?.zs || 1;
+  const last = demo ? shots.at(-1) : shots.filter(s => (s.c || 1) === S.card.n).at(-1), Z = isZones() && !demo, zs = S.calib?.zs || 1;
   if (last && Z) {
     const z = zoneShow(last, zs), inC = Core.zoneOf(...zuv(last, zs), 0);
     $('lastDec').textContent = z === '-' ? '✕' : z;
@@ -326,7 +326,7 @@ function render() {
     $('lastRing').textContent = demo ? `Beispiel · ${last.ring}er` : `Schuss ${last.n} · ${last.ring}er`;
     $('lastPos').textContent = `${clock(last.x, last.y)} Uhr · ${fmt(Math.hypot(last.x, last.y))} mm von der Mitte${last.same === 2 ? ' · selbes Loch, geschätzt' : last.same ? ' · selbes Loch' : last.m ? ' · manuell' : ''}`;
   } else {
-    $('lastDec').textContent = '–'; $('lastRing').textContent = 'Noch kein Schuss';
+    $('lastDec').textContent = '–'; $('lastRing').textContent = shots.length ? 'Neue Scheibe' : 'Noch kein Schuss';
     $('lastPos').textContent = S.calib ? 'Schießen, dann „Foto nach Schuss“' : 'Richte zuerst die Scheibe ein';
   }
   const t = sums(shots);
@@ -360,7 +360,7 @@ function render() {
     const g = groups[k], su = sums(g);
     const head = Z ? g.filter(s => 'ABC'.includes(zoneShow(s, zs))).length + ' von ' + g.length + ' in A–C' : `${su.ring} · ${fmt(su.dec)}`;
     return `<div class="ser"><h3><span>Serie ${k}${k === ss.series && !demo ? ' · läuft' : ''}</span><span>${head}</span></h3><div class="chips">` +
-      g.map(s => `<button class="chip${s.id === last.id ? ' last' : ''}" data-id="${esc(s.id)}" aria-pressed="${s.id === sel}">${Z ? zoneShow(s, zs).replace('-', '✕') : fmt(s.dec)}<small>${s.n}${s.same === 2 ? ' ≈' : s.same ? ' =' : ''}</small></button>`).join('') + '</div></div>';
+      g.map(s => `<button class="chip${s.id === last?.id ? ' last' : ''}" data-id="${esc(s.id)}" aria-pressed="${s.id === sel}">${Z ? zoneShow(s, zs).replace('-', '✕') : fmt(s.dec)}<small>${s.n}${s.same === 2 ? ' ≈' : s.same ? ' =' : ''}</small></button>`).join('') + '</div></div>';
   }).join('') || '';
   $('bUndo').disabled = !undo.length;
   $('bNextSer').disabled = !cur.length || demo;
@@ -778,7 +778,11 @@ $('suDone').onclick = () => {
   }
   S.calib = { corners: fin.map(p => p.map(r2)), iw: SU.iw, ih: SU.ih, center: SU.center.map(v => r2(v)), live: !!SU.live, rot: SU.rot || 0, zs: isZones() ? +(SU.zs || 1).toFixed(4) : undefined };
   if (!isZones() && Math.abs(SU.r10 - S.settings.r10) > 0.01 || Math.abs(SU.w - S.settings.w) > 0.01) { S.settings.r10 = r2(SU.r10); S.settings.w = r2(SU.w); S.settings.preset = 'custom'; }
-  if (!keep) { S.card = { n: S.card.n + 1, holes: [] }; }
+  if (!keep) {
+    S.card = { n: S.card.n + 1, holes: [] };
+    // neue Scheibe, neue Serie
+    if (S.session.shots.some(s => s.s === S.session.series)) S.session.series++;
+  }
   rescore();
   setRef(SU.ref);
   maskCv = null; lastRes = null; undo = [];
