@@ -118,39 +118,30 @@ const Core = (() => {
     return o;
   }
 
-  // Verschiebung d, sodass cur(x+d) ≈ ref(x). Pyramide 1/8 → 1/4 → voll, damit auch große Sprünge
-  // (Handy beim Antippen leicht verdreht) gefunden werden. edge: Ergebnis am Rand des Suchfensters, also unsicher.
+  // Verschiebung d, sodass cur(x+d) ≈ ref(x)
   function align(refG, curG, W, H, maxPx) {
-    const m0 = Math.round(Math.min(W, H) * 0.06);
+    const f = 4, m0 = Math.round(Math.min(W, H) * 0.06);
     const A = zscore(refG, W, H, m0), B = zscore(curG, W, H, m0);
-    const a4 = boxDown(A, W, H, 4), b4 = boxDown(B, W, H, 4);
-    const a8 = boxDown(a4.a, a4.w, a4.h, 2), b8 = boxDown(b4.a, b4.w, b4.h, 2);
-    const R = Math.ceil(maxPx / 8), m = R + 2;
+    const a = boxDown(A, W, H, f), b = boxDown(B, W, H, f);
+    const R = Math.ceil(maxPx / f), m = R + 2;
     let best = Infinity, bx = 0, by = 0;
     for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) {
-      const s = sad(a8.a, b8.a, a8.w, a8.h, dx, dy, m, 1);
+      const s = sad(a.a, b.a, a.w, a.h, dx, dy, m, 1);
       if (s < best) { best = s; bx = dx; by = dy; }
     }
-    const edge = Math.max(Math.abs(bx), Math.abs(by)) >= R;
-    let b2 = Infinity, x4 = 2 * bx, y4 = 2 * by;
-    const m4 = Math.max(Math.abs(x4), Math.abs(y4)) + 5;
-    for (let dy = 2 * by - 2; dy <= 2 * by + 2; dy++) for (let dx = 2 * bx - 2; dx <= 2 * bx + 2; dx++) {
-      const s = sad(a4.a, b4.a, a4.w, a4.h, dx, dy, m4, 1);
-      if (s < b2) { b2 = s; x4 = dx; y4 = dy; }
-    }
-    const cx = x4 * 4, cy = y4 * 4, m2 = Math.max(Math.abs(cx), Math.abs(cy)) + 4 + 6, S = {};
+    const cx = bx * f, cy = by * f, m2 = maxPx + f + 4, S = {};
     let fb = Infinity, fx = cx, fy = cy;
-    for (let dy = cy - 4; dy <= cy + 4; dy++) for (let dx = cx - 4; dx <= cx + 4; dx++) {
+    for (let dy = cy - f; dy <= cy + f; dy++) for (let dx = cx - f; dx <= cx + f; dx++) {
       const s = sad(A, B, W, H, dx, dy, m2, 2);
       S[dx + ',' + dy] = s;
       if (s < fb) { fb = s; fx = dx; fy = dy; }
     }
     const sub = (l, c, r) => { const den = l - 2 * c + r; return den > 1e-6 ? Math.max(-0.5, Math.min(0.5, 0.5 * (l - r) / den)) : 0; };
-    const g = (dx, dy) => S[dx + ',' + dy] ?? sad(A, B, W, H, dx, dy, m2 + 1, 2);
+    const g = (dx, dy) => S[dx + ',' + dy] ?? sad(A, B, W, H, dx, dy, m2, 2);
     return {
       dx: fx + sub(g(fx - 1, fy), fb, g(fx + 1, fy)),
       dy: fy + sub(g(fx, fy - 1), fb, g(fx, fy + 1)),
-      err: fb, edge
+      err: fb
     };
   }
 
@@ -461,14 +452,12 @@ const Core = (() => {
       x = X0 + sx / n + 0.5; y = Y0 + sy / n + 0.5; blackR = Math.sqrt(n / Math.PI); ok = true;
     }
     // Feinabgleich: Mitte, bei der die Ringlinien im Radialprofil am schärfsten sind
-    const NA = 180, CO = new Float32Array(NA), SI = new Float32Array(NA);
-    for (let a = 0; a < NA; a++) { CO[a] = Math.cos(a / NA * 6.2832); SI[a] = Math.sin(a / NA * 6.2832); }
     const sharp = (cx, cy) => {
-      const rMax = Math.min(55, Math.min(cx, W - cx, cy, H - cy) / ppm - 1), step = 0.2, N = Math.floor(rMax / step), P = new Float32Array(N);
+      const rMax = Math.min(cx, W - cx, cy, H - cy) / ppm - 1, step = 0.2, N = Math.floor(rMax / step), NA = 180, P = new Float32Array(N);
       if (N < 40) return -1;
       for (let i = 0; i < N; i++) {
         const r = (i * step + 1) * ppm; let s = 0;
-        for (let a = 0; a < NA; a++) s += g[Math.round(cy + r * SI[a]) * W + Math.round(cx + r * CO[a])];
+        for (let a = 0; a < NA; a++) { const tt = a / NA * 6.2832; s += g[Math.round(cy + r * Math.sin(tt)) * W + Math.round(cx + r * Math.cos(tt))]; }
         P[i] = s / NA;
       }
       let e = 0; const w = 5;
